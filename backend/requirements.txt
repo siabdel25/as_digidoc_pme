@@ -1,0 +1,19 @@
+# ---------------------------------------------------------------------------
+# Digidoc PME - Dépendances Python (backend Django + workers Celery)
+# Versions épinglées pour des builds reproductibles.
+# ---------------------------------------------------------------------------
+Django==6.1.4
+djangorestframework==3.18.3
+django-fsm==5.0.2
+django-cors-headers==4.9.0
+django-environ==0.14.0
+
+# Driver PostgreSQL natif (libpq, pas de compilation) - supporte le JSONB
+psycopg[binary]==3.3.10
+
+# Orchestration asynchrone
+celery[redis]==5.7.0
+redis==8.2.0
+
+# Serveur WSGI de production
+gunicorn==27.0.1

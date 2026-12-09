@@ -1,0 +1,331 @@
+# =============================================================================
+# Digidoc PME — orchestration complète (dev & production mono-hôte)
+#
+#   ┌──────────┐   :80    ┌───────────┐  /api /media   ┌──────────┐
+#   │ Naviga-  │ ───────▶ │ frontend  │ ─────────────▶ │ backend  │
+#   │ teur/PWA │          │  (Nginx)  │                │ Gunicorn │
+#   └──────────┘          └───────────┘                └────┬─────┘
+#                                                           │ publish
+#                                                ┌──────────▼──────────┐
+#                                                │ redis (broker)      │
+#                                                └───┬──────────┬──────┘
+#                                     HIGH_PRIORITY │          │ NORMAL_PRIORITY
+#                                          ┌────────▼───┐  ┌───▼────────────┐
+#                                          │ worker-high│  │ worker-normal  │
+#                                          └────────────┘  └───▲────────────┘
+#                                                              │ publish
+#                                              ┌───────────────┴────────────┐
+#                                              │ watcher (répertoire /data   │
+#                                              │ /inbox : scanner, e-mails) │
+#                                              └────────────────────────────┘
+#
+# Démarrage :
+#   cp .env.example .env      # puis adapter les secrets
+#   docker compose up -d --build
+#   http://localhost           (FRONTEND_PORT=80 par défaut)
+# =============================================================================
+
+name: digidoc-pme
+
+# -----------------------------------------------------------------------------
+# Ancres réutilisées par tous les services Django/Celery
+# -----------------------------------------------------------------------------
+x-backend-common: &backend-common
+  build:
+    context: ./backend
+    dockerfile: Dockerfile
+    args:
+      INSTALL_GROUP: production
+  image: digidoc-pme/backend:latest
+  # Variables communes à l'API, aux workers et au watcher.
+  environment: &backend-env
+    DJANGO_SETTINGS_MODULE: config.settings
+    DJANGO_SECRET_KEY: ${DJANGO_SECRET_KEY:?Définissez DJANGO_SECRET_KEY dans .env}
+    DJANGO_DEBUG: ${DJANGO_DEBUG:-False}
+    DJANGO_ALLOWED_HOSTS: ${DJANGO_ALLOWED_HOSTS:-localhost,127.0.0.1,backend}
+    DJANGO_CORS_ALLOWED_ORIGINS: ${DJANGO_CORS_ALLOWED_ORIGINS:-http://localhost}
+    DJANGO_TIME_ZONE: ${DJANGO_TIME_ZONE:-Europe/Paris}
+    DJANGO_MEDIA_ROOT: /app/media
+    # Base PostgreSQL
+    DB_HOST: db
+    DB_PORT: "5432"
+    DATABASE_URL: postgres://${POSTGRES_USER:-digidoc}:${POSTGRES_PASSWORD:?Définissez POSTGRES_PASSWORD dans .env}@db:5432/${POSTGRES_DB:-digidoc}
+    # Broker / backend de résultats
+    REDIS_HOST: redis
+    REDIS_PORT: "6379"
+    CELERY_BROKER_URL: redis://redis:6379/0
+    CELERY_RESULT_BACKEND: redis://redis:6379/1
+    # Pipeline IA : "mock" (MVP, aucune dépendance GPU) ou "real"
+    PROCESSING_MODE: ${PROCESSING_MODE:-mock}
+    OCR_DEVICE: ${OCR_DEVICE:-cpu}
+    # Jeu de démonstration « PME fictive » (manage.py demo_company)
+    DEMO_DATASET_DIR: /data/demo
+    # Simulateur IA de la démo : renvoie la vérité terrain du manifeste au
+    # pipeline (désactivable dans .env une fois passé au mode "real").
+    DEMO_AI_ENABLED: ${DEMO_AI_ENABLED:-true}
+    DEMO_AI_PROCESSING_DELAY: ${DEMO_AI_PROCESSING_DELAY:-45}
+    # Watcher
+    WATCH_INBOX_DIR: /data/inbox
+    WATCH_MIN_AGE_SECONDS: ${WATCH_MIN_AGE_SECONDS:-2}
+    WATCH_POLL_INTERVAL: ${WATCH_POLL_INTERVAL:-10}
+  volumes:
+    # Archives partagées : le backend les écrit, Nginx les sert, les workers les lisent.
+    - media_data:/app/media
+    - static_data:/app/staticfiles
+    - inbox_data:/data/inbox
+    # Manifeste + justificatifs fictifs, consultables depuis l'hôte.
+    - demo_data:/data/demo
+  depends_on:
+    db:
+      condition: service_healthy
+    redis:
+      condition: service_healthy
+  restart: unless-stopped
+  # Logs JSON rotatifs (docker compose logs -f pour suivre en direct)
+  logging:
+    driver: json-file
+    options:
+      max-size: "20m"
+      max-file: "5"
+
+services:
+  # ---------------------------------------------------------------------------
+  # PostgreSQL — JSONB pour raw_json_data
+  # ---------------------------------------------------------------------------
+  db:
+    image: postgres:17-alpine
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:-digidoc}
+      POSTGRES_USER: ${POSTGRES_USER:-digidoc}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Définissez POSTGRES_PASSWORD dans .env}
+      # Encodage/locale : nécessaire pour les accents et les montants FR/MAD
+      POSTGRES_INITDB_ARGS: "--encoding=UTF8 --locale=C"
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+      - ./docker/postgres/init.sql:/docker-entrypoint-initdb.d/10-init.sql:ro
+    ports:
+      # Exposé sur localhost uniquement (débogage / psql), pas sur le réseau.
+      - "127.0.0.1:${POSTGRES_PORT:-5432}:5432"
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-digidoc} -d ${POSTGRES_DB:-digidoc}"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+      start_period: 10s
+    restart: unless-stopped
+
+  # ---------------------------------------------------------------------------
+  # Redis — broker Celery + résultats + verrous
+  # ---------------------------------------------------------------------------
+  redis:
+    image: redis:7-alpine
+    command:
+      - redis-server
+      - --appendonly
+      - "yes"
+      - --maxmemory
+      - ${REDIS_MAXMEMORY:-256mb}
+      - --maxmemory-policy
+      - noeviction      # ne JAMAIS perdre un message de file
+    volumes:
+      - redis_data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+    restart: unless-stopped
+
+  # ---------------------------------------------------------------------------
+  # API Django (Gunicorn) — migrations au démarrage
+  # ---------------------------------------------------------------------------
+  backend:
+    <<: *backend-common
+    environment:
+      <<: *backend-env
+      BACKEND_ROLE: web
+      # Admin créé automatiquement au premier démarrage (idempotent).
+      DJANGO_SUPERUSER_USERNAME: ${DJANGO_SUPERUSER_USERNAME:-admin}
+      DJANGO_SUPERUSER_EMAIL: ${DJANGO_SUPERUSER_EMAIL:-admin@digidoc.local}
+      DJANGO_SUPERUSER_PASSWORD: ${DJANGO_SUPERUSER_PASSWORD:-admin}
+    ports:
+      # API accessible directement (debug, tests Postman) ; le frontend passe
+      # par le réseau interne docker.
+      - "${BACKEND_PORT:-8000}:8000"
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:8000/api/documents/stats/"]
+      interval: 15s
+      timeout: 5s
+      start_period: 40s
+      retries: 5
+
+  # ---------------------------------------------------------------------------
+  # Worker PRIORITÉ HAUTE — uniquement les uploads PWA
+  # ---------------------------------------------------------------------------
+  celery-worker-high:
+    <<: *backend-common
+    environment:
+      <<: *backend-env
+      BACKEND_ROLE: worker
+      CELERY_WORKER_QUEUES: HIGH_PRIORITY
+    command:
+      - celery
+      - -A
+      - config
+      - worker
+      - -Q
+      - HIGH_PRIORITY
+      - -n
+      - high@%h
+      - -c
+      - ${CELERY_HIGH_CONCURRENCY:-4}
+      - --loglevel=INFO
+      - --max-tasks-per-child=200     # limite les fuites mémoire des modèles IA
+      - --time-limit=600
+      - --soft-time-limit=540
+    healthcheck:
+      test: ["CMD-SHELL", "celery -A config inspect ping -d high@$$HOSTNAME --timeout 5 || exit 1"]
+      interval: 30s
+      timeout: 15s
+      start_period: 30s
+      retries: 3
+    stop_grace_period: 60s
+
+  # ---------------------------------------------------------------------------
+  # Worker PRIORITÉ NORMALE — File Watcher, lots, reprises
+  # ---------------------------------------------------------------------------
+  celery-worker-normal:
+    <<: *backend-common
+    environment:
+      <<: *backend-env
+      BACKEND_ROLE: worker
+      CELERY_WORKER_QUEUES: NORMAL_PRIORITY
+    command:
+      - celery
+      - -A
+      - config
+      - worker
+      - -Q
+      - NORMAL_PRIORITY
+      - -n
+      - normal@%h
+      - -c
+      - ${CELERY_NORMAL_CONCURRENCY:-2}
+      - --loglevel=INFO
+      - --max-tasks-per-child=100
+      - --time-limit=900
+      - --soft-time-limit=840
+    healthcheck:
+      test: ["CMD-SHELL", "celery -A config inspect ping -d normal@$$HOSTNAME --timeout 5 || exit 1"]
+      interval: 30s
+      timeout: 15s
+      start_period: 30s
+      retries: 3
+    stop_grace_period: 60s
+
+  # ---------------------------------------------------------------------------
+  # File Watcher — dépôt automatique dans /data/inbox (volume partagé)
+  #   Associer un dossier hôte (scanner réseau) :
+  #     WATCHER_HOST_DIR=/data/scans docker compose up -d watcher
+  # ---------------------------------------------------------------------------
+  watcher:
+    <<: *backend-common
+    environment:
+      <<: *backend-env
+      BACKEND_ROLE: watcher
+    # Les fichiers déposés par `demo_company` sont antidatés d'1 h : le seuil
+    # WATCH_MIN_AGE_SECONDS (2 s) est donc satisfait immédiatement.
+    command:
+      - python
+      - manage.py
+      - watch_inbox
+      - --dir
+      - /data/inbox
+      - --interval
+      - ${WATCH_POLL_INTERVAL:-10}
+    volumes:
+      - media_data:/app/media
+      - inbox_data:/data/inbox
+      - demo_data:/data/demo
+      # Dossier HÔTE optionnel (ex. sortie d'un scanner EPSON) monté sur inbox
+      # en lecture-écriture. Commenté par défaut : décommenter avec un chemin
+      # absolu existant, sinon docker crée un dossier root-owned.
+      # - ${WATCHER_HOST_DIR:-./inbox-host}:/data/inbox
+    healthcheck:
+      # L'image python:3.12-slim n'a ni ps ni pgrep : on teste la présence du
+      # process Python (PID 1 sous tini) via /proc, code de sortie du watchdog.
+      test: ["CMD-SHELL", "kill -0 1 && grep -q watch_inbox /proc/1/cmdline || exit 1"]
+      interval: 60s
+      timeout: 5s
+      retries: 3
+    stop_grace_period: 30s
+
+  # ---------------------------------------------------------------------------
+  # Frontend Vue (build au démarrage) servi par Nginx + proxy /api & /media
+  # ---------------------------------------------------------------------------
+  frontend:
+    build:
+      context: ./frontend
+      dockerfile: Dockerfile
+      args:
+        VITE_BASE_PATH: ${VITE_BASE_PATH:-/}
+        VITE_API_BASE_URL: ${VITE_API_BASE_URL:-}
+    image: digidoc-pme/frontend:latest
+    ports:
+      - "${FRONTEND_PORT:-80}:80"
+    volumes:
+      # Nginx sert les fichiers envoyés par Django et le CSS de l'admin.
+      - media_data:/var/www/media:ro
+      - static_data:/var/www/static:ro
+    depends_on:
+      backend:
+        condition: service_healthy
+    restart: unless-stopped
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+
+  # ---------------------------------------------------------------------------
+  # OPTIONNEL — Flower, monitoring des files Celery
+  #   docker compose --profile monitoring up -d flower
+  #   http://localhost:5555
+  # ---------------------------------------------------------------------------
+  flower:
+    <<: *backend-common
+    profiles: ["monitoring"]
+    environment:
+      <<: *backend-env
+      BACKEND_ROLE: worker
+    command:
+      - celery
+      - -A
+      - config
+      - flower
+      - --port=5555
+      - --basic-auth=${FLOWER_USER:-admin}:${FLOWER_PASSWORD:-admin}
+    ports:
+      - "${FLOWER_PORT:-5555}:5555"
+    depends_on:
+      redis:
+        condition: service_healthy
+
+# -----------------------------------------------------------------------------
+# Volumes nommés (persistants entre `docker compose down` et `up`)
+#   docker compose down -v  -> suppression TOTALE (base comprise)
+#   digidoc-demo-data        -> manifeste + justificatifs fictifs (demo_company)
+# -----------------------------------------------------------------------------
+volumes:
+  postgres_data:
+    name: digidoc-postgres-data
+  redis_data:
+    name: digidoc-redis-data
+  media_data:
+    name: digidoc-media
+  static_data:
+    name: digidoc-static
+  inbox_data:
+    name: digidoc-inbox
+  demo_data:
+    name: digidoc-demo-data

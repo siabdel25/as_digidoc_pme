@@ -1,0 +1,4 @@
+# Dépendances de développement / tests (non installées dans l'image de prod)
+-r requirements.txt
+pytest==8.4.2
+pytest-django==4.14.0

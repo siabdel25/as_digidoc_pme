@@ -1,0 +1,21 @@
+# Fichiers exclus du contexte de build backend
+.venv*/
+venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+htmlcov/
+.coverage
+*.sqlite3
+media/
+staticfiles/
+inbox/
+inbox-failed/
+.devdata/
+.env
+.env.*
+!.env.example
+*.log
+README*

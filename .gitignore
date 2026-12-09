@@ -1,0 +1,62 @@
+# =============================================================================
+# Digidoc PME — fichiers ignorés par Git
+# =============================================================================
+
+# Secrets & environnement local
+.env
+.env.*
+.env.bak.*
+!.env.example
+!.env.production.example
+
+# Python
+__pycache__/
+*.py[cod]
+.venv*/
+venv/
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+*.sqlite3
+backend/.devdata/
+backend/media/
+backend/staticfiles/
+backend/inbox/
+backend/inbox-failed/
+
+# Node / Vite
+node_modules/
+dist/
+.vite/
+.npm-cache/
+frontend/.npm-cache/
+*.log
+
+# PHPStorm / VS Code / OS
+.idea/
+.vscode/
+.DS_Store
+
+# Artefacts locaux de vérification (captures, profils Chrome headless…)
+.local-tmp/
+
+# =============================================================================
+# Ajouts (dépôt initial)
+# =============================================================================
+# Dossiers générés localement par les tests/outils
+backend/db.sqlite3
+backend/demo-data/
+backend/entrypoint.log
+*.bak
+*.swp
+*~
+# Couverture / rapports
+htmlcov/
+coverage.xml
+.coverage*
+# Exports du jeu de démonstration (générés : manage.py demo_company)
+/demo-data/
+# Les maquettes et captures sont versionnées (docs/), pas les dumps Docker
+*.tar
+*.tar.gz
+backend/.demo-sample.png

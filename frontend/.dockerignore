@@ -1,0 +1,9 @@
+# Fichiers exclus du contexte de build frontend
+node_modules/
+dist/
+.vite/
+*.log
+.env.local
+.env.*.local
+Dockerfile
+.dockerignore
