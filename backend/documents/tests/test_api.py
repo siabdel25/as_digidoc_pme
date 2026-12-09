@@ -303,3 +303,43 @@ def test_static_route_registered_in_debug(settings):
     finally:
         reload(urls_module)
         clear_url_caches()
+
+
+# ---------------------------------------------------------------------------
+# Menu « À propos » : version + date de sortie
+# ---------------------------------------------------------------------------
+def test_version_endpoint_is_public_and_complete(client):
+    response = client.get("/api/version/")
+    assert response.status_code == 200
+    body = response.json()
+    assert body["version"] == body["label"].removeprefix("v")
+    import re
+
+    assert re.fullmatch(r"\d{4}-\d{2}-\d{2}", body["release_date"])
+    assert body["backend"]["framework"].startswith("Django ")
+    assert body["frontend"]["vue"].startswith("Vue 3")
+
+
+def test_version_matches_package_json():
+    """La version affichée doit suivre celle du paquet frontend."""
+    import json
+    from pathlib import Path
+
+    from django.conf import settings
+
+    from documents.version import APP_VERSION
+
+    package = json.loads((Path(settings.BASE_DIR).parent / "frontend" / "package.json").read_text())
+    assert package["version"] == APP_VERSION
+
+
+def test_admin_shows_version_and_about_link(client):
+    from datetime import date
+
+    from documents.version import APP_VERSION, RELEASE_DATE
+
+    html = client.get("/admin/login/").content.decode()
+    release_fr = date.fromisoformat(RELEASE_DATE).strftime("%d/%m/%Y")
+    assert f"v{APP_VERSION}" in html
+    assert release_fr in html          # pied de page admin (format FR)
+    assert "/api/version/" in html     # lien « À propos »

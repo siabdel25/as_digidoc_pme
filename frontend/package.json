@@ -1,6 +1,6 @@
 {
   "name": "digidoc-pme-frontend",
-  "version": "1.0.0",
+  "version": "1.0.2",
   "private": true,
   "description": "PWA Digidoc PME — Vue 3 + Axios + Bootstrap 5",
   "type": "module",

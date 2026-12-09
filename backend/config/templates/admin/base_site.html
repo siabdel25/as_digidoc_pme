@@ -1,0 +1,39 @@
+{% extends "admin/base.html" %}
+{% load static docs_version %}
+{# Pied de page « À propos » commun à TOUTES les pages de l'administration. #}
+{# Version / date : `documents/version.py` (source unique, exposée par /api/version/). #}
+
+{% block extrastyle %}
+  {{ block.super }}
+  <style>
+    /* Pied de page « À propos » : une seule ligne, discrète, sur toutes les pages */
+    #footer.digidoc-footer {
+      display: flex; justify-content: space-between; align-items: center; gap: 0.5rem;
+      padding: 0.5rem 1.25rem; font-size: 0.76rem; white-space: nowrap;
+      background: none; color: var(--body-quiet-color, #666);
+      border-top: 1px solid var(--hairline-color, #eee);
+    }
+    #footer.digidoc-footer .digidoc-footer-info { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+    #footer.digidoc-footer .digidoc-release {
+      margin-left: 0.6em; opacity: 0.8; font-variant-numeric: tabular-nums;
+    }
+    #footer.digidoc-footer a { font-weight: 600; text-decoration: none; }
+    @media (max-width: 1023px) {
+      /* Onglets latéraux de l'admin (sidebar gauche) : on s'aligne dessus */
+      #footer.digidoc-footer { padding-left: 2.5rem; }
+    }
+    @media (max-width: 767px) {
+      #footer.digidoc-footer { padding: 0.5rem 1rem; white-space: normal; flex-wrap: wrap; }
+    }
+  </style>
+{% endblock %}
+
+{% block footer %}
+<div id="footer" class="digidoc-footer">
+  <span class="digidoc-footer-info">
+    <strong>Digidoc PME</strong> — version <strong>{% app_version %}</strong>
+    <span class="digidoc-release">&nbsp;·&nbsp;{% release_date_short %}</span>
+  </span>
+  <a href="{% url 'api-version' %}" target="_blank" rel="noopener">À propos</a>
+</div>
+{% endblock %}

@@ -64,6 +64,8 @@ MIDDLEWARE = [
     "django.contrib.auth.middleware.AuthenticationMiddleware",
     "django.contrib.messages.middleware.MessageMiddleware",
     "django.middleware.clickjacking.XFrameOptionsMiddleware",
+    # Version « À propos » dans toutes les pages d'administration.
+    "config.middleware.AdminVersionMiddleware",
     # Migration vers SimpleJWT (cf. documents/middleware.py) : accepte en DEBUG
     # l'en-tête `Authorization: Bearer dev-mvp-token` envoyé par le frontend.
     "documents.middleware.JWTBearerMiddleware",
@@ -74,7 +76,8 @@ ROOT_URLCONF = "config.urls"
 TEMPLATES = [
     {
         "BACKEND": "django.template.backends.django.DjangoTemplates",
-        "DIRS": [],
+        # Templates d'override de l'admin (pied de page « À propos », version)
+        "DIRS": [BASE_DIR / "config" / "templates"],
         "APP_DIRS": True,
         "OPTIONS": {
             "context_processors": [

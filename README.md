@@ -258,7 +258,20 @@ git tag -n1                   # v1.0.0
 git describe --tags           # v1.0.0
 ```
 
-- Branche `main`, commit initial `v1.0.0` (tag annoté).
+- Version courante : **v1.0.2** · date de sortie : **2026-12-09**.
+- Branche `main`, tag annoté `v1.0.2` sur la tête de branche.
+- **Source unique de version** : `backend/documents/version.py` (alignée sur
+  `frontend/package.json`), exposée par `GET /api/version/` et affichée dans :
+  - la **navbar** (bouton « À propos » + badge `v1.0.2`),
+  - la **barre de navigation mobile** (onglet « À propos »),
+  - le **pied de page** (« version v1.0.2 · sortie le 09/12/2026 »),
+  - la **modale « À propos »** (composants backend / frontend / pipeline IA),
+  - l'**admin Django** (en-tête `v1.0.2` + pied de page « À propos » sur toutes les pages).
+- Bump d'une version :
+  ```bash
+  ./scripts/bump-version.sh 1.1.0            # met à jour les fichiers, commit, crée le tag
+  git push origin main --tags
+  ```
 - Ce qui **n'est pas** versionné (voir `.gitignore`) : `.env` réels, `.env.bak.*`,
   `node_modules/`, `dist/`, `.venv*/`, caches Python/pytest, `backend/media/`,
   `backend/staticfiles/`, `backend/.devdata/`, captures de travail `.local-tmp/`.

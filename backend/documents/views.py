@@ -61,6 +61,24 @@ MODEL_BY_TYPE = {model._meta.model_name: model for model in TYPE_BY_SLUG.values(
 
 
 # ===========================================================================
+# Version (menu « À propos »)
+# ===========================================================================
+class VersionView(APIView):
+    """
+    GET /api/version/ — informations de version partagées par l'UI, la PWA et
+    le back-office. Aucun contrôle d'accès : données strictement publiques.
+    """
+
+    authentication_classes = []
+    permission_classes = []
+
+    def get(self, request):
+        from .version import version_info
+
+        return Response(version_info())
+
+
+# ===========================================================================
 # Upload
 # ===========================================================================
 class DocumentUploadView(APIView):

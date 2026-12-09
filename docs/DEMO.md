@@ -5,6 +5,10 @@
 > ⚠️ **Données fictives.** Société, fournisseurs, clients, siret et IBAN sont
 > inventés. Aucune donnée réelle de client ou de fournisseur.
 
+> **Version affichée** : `v1.0.2` (sortie le 09/12/2026) — visible dans la navbar,
+> le pied de page, la modale « À propos » des trois menus et l'admin Django.
+> Source : `backend/documents/version.py` via `GET /api/version/`.
+
 ## 1. Lancement en 3 commandes
 
 ```bash

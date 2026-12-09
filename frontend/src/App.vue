@@ -10,7 +10,9 @@
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import { useRoute } from 'vue-router'
 import { getAccessToken } from '@/services/auth'
+import { currentVersion, formatReleaseDate, loadVersion } from '@/services/version'
 import { pendingItems, startSyncWatcher } from '@/services/uploadQueue'
+import AboutModal from '@/components/AboutModal.vue'
 
 const route = useRoute()
 
@@ -56,6 +58,7 @@ function onUploadsSynced() {
 }
 
 onMounted(() => {
+  loadVersion().then((info) => (version.value = info))
   window.addEventListener('online', updateOnline)
   window.addEventListener('offline', updateOnline)
   window.addEventListener('digidoc:sw', onSwEvent)
@@ -80,6 +83,16 @@ const links = [
   { to: '/', label: 'Documents', icon: 'bi-collection' },
   { to: '/upload', label: 'Scanner', icon: 'bi-camera' }
 ]
+
+// Version affichée dans les menus (navbar, barre mobile, pied de page, modale)
+const aboutRef = ref(null)
+function openAbout() {
+  aboutRef.value?.show()
+}
+
+const version = ref(currentVersion())
+const versionLabel = computed(() => version.value.label || 'v?')
+const releaseLabel = computed(() => formatReleaseDate(version.value.release_date))
 
 const isUpload = computed(() => route.path.startsWith('/upload'))
 const hasToken = computed(() => Boolean(getAccessToken()))
@@ -112,6 +125,15 @@ function applyUpdate() {
       </div>
 
       <div class="d-flex align-items-center gap-2">
+        <button
+          type="button"
+          class="btn btn-sm btn-outline-light d-none d-md-inline-flex"
+          title="Version et informations"
+          @click="openAbout"
+        >
+          <i class="bi bi-info-circle"></i> À propos
+          <span class="badge text-bg-light ms-1">{{ versionLabel }}</span>
+        </button>
         <span
           class="badge user-select-none"
           :class="hasToken ? 'text-bg-light' : 'text-bg-warning'"
@@ -158,6 +180,25 @@ function applyUpdate() {
     <RouterView />
   </main>
 
+  <!-- ======================= Pied de page (desktop) ======================= -->
+  <footer class="d-none d-md-block border-top bg-white mt-4 py-3">
+    <div class="container d-flex flex-wrap justify-content-between align-items-center gap-2 small text-secondary">
+      <span>
+        <strong class="text-body">Digidoc PME</strong> — version
+        <span class="badge text-bg-light border">{{ versionLabel }}</span>
+        · sortie le {{ releaseLabel }}
+      </span>
+      <span class="d-flex align-items-center gap-3">
+        <a href="/api/version/" target="_blank" rel="noopener" class="link-secondary text-decoration-none">
+          <i class="bi bi-braces"></i> API
+        </a>
+        <button type="button" class="btn btn-link btn-sm p-0 link-secondary text-decoration-none" @click="openAbout">
+          <i class="bi bi-info-circle"></i> À propos
+        </button>
+      </span>
+    </div>
+  </footer>
+
   <!-- ======================= Barre basse (mobile) ======================= -->
   <nav class="d-md-none fixed-bottom bg-white border-top shadow-sm d-flex" style="padding-bottom: var(--safe-bottom)">
     <RouterLink
@@ -176,7 +217,18 @@ function applyUpdate() {
       <i class="bi bi-camera fs-5 d-block"></i>
       <small>Scanner</small>
     </RouterLink>
+    <button
+      type="button"
+      class="flex-fill text-center bg-transparent border-0 py-2 touch-target text-secondary"
+      @click="openAbout"
+    >
+      <i class="bi bi-info-circle fs-5 d-block"></i>
+      <small>À propos</small>
+    </button>
   </nav>
+
+  <!-- ======================= Modale « À propos » ======================= -->
+  <AboutModal ref="aboutRef" />
 
   <!-- ======================= Toast global ======================= -->
   <div class="toast-container position-fixed bottom-0 start-50 translate-middle-x p-3 mb-5">

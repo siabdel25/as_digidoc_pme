@@ -13,10 +13,17 @@ from django.conf import settings
 from django.conf.urls.static import static
 from django.contrib import admin
 from django.urls import include, path
+from django.utils.html import format_html
 
-admin.site.site_header = "Digidoc PME — Administration"
-admin.site.site_title = "Digidoc PME"
+from documents.version import APP_VERSION, RELEASE_DATE
+
+# Identité du back-office, versionnée : www.google-style « v1.0.2 »
+admin.site.site_header = f"Digidoc PME — Administration · v{APP_VERSION} ({RELEASE_DATE})"
+admin.site.site_title = f"Digidoc PME v{APP_VERSION}"
 admin.site.index_title = "Pilotage documentaire"
+# Pied de page de TOUTES les pages de l'admin (liste des modèles, fiches, filtre…)
+# Lien « À propos » du pied de page admin (template config/templates/admin/base_site.html)
+admin.site.extra_context = {}
 
 urlpatterns = [
     path("admin/", admin.site.urls),

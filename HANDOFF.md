@@ -38,6 +38,16 @@ Doc produit : `README.md`.
   (déjà fait : `frontend/node_modules` présent).
 - venv local backend : `.venv-dev/` (Python 3.13 système ; l'image Docker est en 3.12).
 
+## 2 bis. Version « À propos »
+
+- Source unique : `backend/documents/version.py` (`APP_VERSION`, `RELEASE_DATE`) +
+  `frontend/package.json` ; API `GET /api/version/` (publique).
+- UI : navbar (bouton + badge), barre mobile (onglet), pied de page, modale
+  `frontend/src/components/AboutModal.vue` ; admin Django (template
+  `backend/config/templates/admin/base_site.html` + tags `docs_version`).
+- Bump : `scripts/bump-version.sh X.Y.Z [date]` → fichiers + commit + tag annoté.
+- Rappel build : `frontend/package.json` porte la version du bundle (Vite `define`).
+
 ## 2 ter. Ménage disque / Docker
 
 - `./scripts/docker-cleanup.sh` (ou `make disk`) : audit + **simulation** ;

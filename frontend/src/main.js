@@ -8,7 +8,10 @@
  * Bootstrap Icons fournit les pictogrammes utilisés dans toute l'interface.
  */
 import 'bootstrap/dist/css/bootstrap.min.css'
-import 'bootstrap/dist/js/bootstrap.bundle.min.js'
+// Bundle JS exposé aussi sur `window.bootstrap` : nécessaire pour piloter les
+// modales depuis Vue (ex. AboutModal, qui n'utilise pas data-bs-toggle).
+import * as bootstrap from 'bootstrap'
+window.bootstrap = bootstrap
 import 'bootstrap-icons/font/bootstrap-icons.css'
 import './assets/main.css'
 

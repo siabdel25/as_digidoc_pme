@@ -7,6 +7,8 @@
  *  - base path par défaut "/" (surchargée par VITE_BASE_PATH pour un
  *    déploiement sous /app/).
  */
+import { execSync } from 'node:child_process'
+import { readFileSync } from 'node:fs'
 import { fileURLToPath, URL } from 'node:url'
 
 import vue from '@vitejs/plugin-vue'
@@ -17,13 +19,31 @@ export default defineConfig(({ mode }) => {
   const env = loadEnv(mode, process.cwd(), '')
   const apiTarget = env.VITE_DEV_API_TARGET || 'http://127.0.0.1:8000'
 
+  // --- Version applicative, figée au build ---------------------------------
+  // Source : frontend/package.json (+ date du build, empreinte git si dispo).
+  const pkg = JSON.parse(readFileSync(new URL('./package.json', import.meta.url), 'utf-8'))
+  // `VITE_APP_RELEASE_DATE` permet d'épingler la date de SORTIE (release) ;
+  // sinon on prend celle du build (TZ locale).
+  const releaseDate =
+    env.VITE_APP_RELEASE_DATE ||
+    new Date().toLocaleDateString('fr-CA', { timeZone: env.VITE_TIME_ZONE || 'Europe/Paris' })
+  let commit = ''
+  try {
+    commit = execSync('git rev-parse --short HEAD', { stdio: ['ignore', 'pipe', 'ignore'] }).toString().trim()
+  } catch {
+    commit = ''
+  }
+
   return {
     base: env.VITE_BASE_PATH || '/',
 
     // URL absolue de l'API (frontière de déploiement différente du frontend).
     // Vide = chemins relatifs /api/... (même origine, cas recommandé).
     define: {
-      __API_BASE_URL__: JSON.stringify(env.VITE_API_BASE_URL || '')
+      __API_BASE_URL__: JSON.stringify(env.VITE_API_BASE_URL || ''),
+      __APP_VERSION__: JSON.stringify(pkg.version),
+      __APP_RELEASE_DATE__: JSON.stringify(releaseDate),
+      __APP_COMMIT__: JSON.stringify(commit)
     },
 
     plugins: [
