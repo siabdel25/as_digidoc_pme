@@ -75,6 +75,13 @@ Doc produit : `README.md`.
   (collecté par l'entrypoint) et par Nginx en production (`/static/`).
   Voir NOTE.md § 5.8 si la page s'affiche sans style.
 
+## 2 quinquies. Git
+
+- Dépôt local initialisé (branche `main`), commit `feat: MVP Digidoc PME…`, tag **`v1.0.0`**.
+- Identité Git du poste : `Siabdel <siabdel58@gmail.com>` (configurée localement au dépôt).
+- `.gitignore` couvre secrets (`.env*` sauf exemples), caches, `node_modules`, médias.
+- Pour publier : `git remote add origin <url> && git push -u origin main --tags`.
+
 ## 3. Scénario de reprise (5 commandes)
 
 ```bash

@@ -250,7 +250,29 @@ sont expliquées à l'utilisateur, avec repli sur l'input fichier.
 6. **Sécurité runtime compose** : `read_only: true` + `tmpfs`, limites CPU/mémoire.
 7. **Report d'accessibilité** : labels sur tous les champs de date, navigation clavier.
 
-## 11. Captures
+## 11. Versionnement
+
+```bash
+git log --oneline -1          # a5a1aa3 feat: MVP Digidoc PME …
+git tag -n1                   # v1.0.0
+git describe --tags           # v1.0.0
+```
+
+- Branche `main`, commit initial `v1.0.0` (tag annoté).
+- Ce qui **n'est pas** versionné (voir `.gitignore`) : `.env` réels, `.env.bak.*`,
+  `node_modules/`, `dist/`, `.venv*/`, caches Python/pytest, `backend/media/`,
+  `backend/staticfiles/`, `backend/.devdata/`, captures de travail `.local-tmp/`.
+- Ce qui **est** versionné volontairement : `.env.example`, `frontend/public/icons`
+  (PNG de la PWA), `docs/screenshots/`, `docs/cahier de charge…`, `scripts/`.
+
+Publier sur un dépôt distant :
+
+```bash
+git remote add origin <url>
+git push -u origin main --tags
+```
+
+## 12. Captures
 
 | Mobile | Upload | Vérification |
 |---|---|---|
