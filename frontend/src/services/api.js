@@ -10,7 +10,7 @@
  *   en un message lisible, et tente un refresh automatique sur 401.
  */
 import axios from 'axios'
-import { getAccessToken, getRefreshToken, setTokens, logout } from './auth'
+import { getAccessToken, getRefreshToken, logout, setTokens, setUser } from './auth'
 
 /* eslint-disable no-undef */
 // __API_BASE_URL__ est remplacé au build par Vite (`define` dans vite.config.js).
@@ -73,9 +73,12 @@ api.interceptors.response.use(
   async (error) => {
     const { response, config } = error
 
+    // Les endpoints de token gèrent eux-mêmes leurs 401 (mauvais identifiants).
+    const isTokenCall = config?.url?.startsWith('/token/')
+
     // 401 -> un SEUL refresh en cours, les autres requêtes attendent sa fin.
     const refresh = getRefreshToken()
-    if (response?.status === 401 && refresh && config && !config._retried) {
+    if (response?.status === 401 && !isTokenCall && refresh && config && !config._retried) {
       config._retried = true
       refreshing ??= axios
         .post(`${api.defaults.baseURL}/token/refresh/`, { refresh })
@@ -84,7 +87,7 @@ api.interceptors.response.use(
           return data.access
         })
         .catch((refreshError) => {
-          logout()
+          logout({ reason: 'Session expirée : reconnectez-vous.' })
           throw refreshError
         })
         .finally(() => {
@@ -92,6 +95,11 @@ api.interceptors.response.use(
         })
       await refreshing
       return api(config) // rejoue la requête avec le nouveau token
+    }
+
+    // 401 sans refresh possible (jamais connecté, ou refresh déjà rejoué).
+    if (response?.status === 401 && !isTokenCall) {
+      logout({ reason: 'Veuillez vous connecter.' })
     }
 
     error.userMessage = extractErrorMessage(error)
@@ -102,6 +110,24 @@ api.interceptors.response.use(
 // ---------------------------------------------------------------------------
 // Endpoints
 // ---------------------------------------------------------------------------
+export const authApi = {
+  /** POST /api/token/ puis GET /api/me/ : ouvre la session et charge le profil. */
+  async login(username, password) {
+    const { data } = await api.post('/token/', { username, password })
+    setTokens(data)
+    const { data: me } = await api.get('/me/')
+    setUser(me)
+    return me
+  },
+
+  /** GET /api/me/ — rafraîchit le profil (organisation) affiché dans l'en-tête. */
+  async me() {
+    const { data } = await api.get('/me/')
+    setUser(data)
+    return data
+  }
+}
+
 export const documentsApi = {
   /** POST /api/documents/upload/ — formData : { file, source, document_type } */
   upload(formData, { onUploadProgress, signal } = {}) {

@@ -1,55 +1,84 @@
 /**
- * Gestion (simulée) du token JWT.
+ * Session JWT (djangorestframework-simplejwt).
  *
- * Le MVP n'a pas de backend d'authentification : l'intercepteur Axios
- * (services/api.js) ajoute `Authorization: Bearer <token>` à chaque requête.
- * Par défaut, on utilise le token de démonstration accepté en DEBUG par
- * `documents.middleware.JWTBearerMiddleware`.
+ *   POST /api/token/          { username, password } -> { access, refresh }
+ *   POST /api/token/refresh/  { refresh } -> { access }   (cf. intercepteur api.js)
+ *   GET  /api/me/             utilisateur + organisation affichés dans l'en-tête
  *
- * Migration vers un vrai SSO (djangorestframework-simplejwt) :
- *   1. `login()` appelle POST /api/token/ et stocke access + refresh ;
- *   2. l'intercepteur de réponse fait un POST /api/token/refresh/ sur 401 ;
- *   3. `logout()` supprime les tokens et redirige vers /login.
+ * Les tokens sont gardés dans localStorage : la PWA doit pouvoir rejouer les
+ * uploads hors ligne après un rechargement. L'état `session` est réactif pour
+ * que la navbar se mette à jour à la connexion / déconnexion.
+ *
+ * `logout()` émet l'événement `digidoc:logout` : App.vue redirige alors vers
+ * /login (ce module ne dépend pas du routeur, pour éviter un import circulaire).
  */
+import { reactive } from 'vue'
 
 const ACCESS_KEY = 'digidoc.access_token'
 const REFRESH_KEY = 'digidoc.refresh_token'
 const USER_KEY = 'digidoc.user'
+// Caches runtime Workbox (vite.config.js) contenant des données privées.
+const PRIVATE_CACHES = ['digidoc-api', 'digidoc-media']
 
-const DEMO_TOKEN = 'dev-mvp-token'
-
-export function getAccessToken() {
-  // En dev, on garantit un token présent pour que l'en-tête soit toujours envoyé.
-  const token = localStorage.getItem(ACCESS_KEY)
-  if (token) return token
-  localStorage.setItem(ACCESS_KEY, DEMO_TOKEN)
-  return DEMO_TOKEN
+function readUser() {
+  try {
+    const raw = localStorage.getItem(USER_KEY)
+    return raw ? JSON.parse(raw) : null
+  } catch {
+    return null
+  }
 }
 
-export function setTokens({ access, refresh } = {}) {
-  if (access) localStorage.setItem(ACCESS_KEY, access)
-  if (refresh) localStorage.setItem(REFRESH_KEY, refresh)
+export const session = reactive({
+  user: readUser(),
+  authenticated: Boolean(localStorage.getItem(REFRESH_KEY))
+})
+
+export function getAccessToken() {
+  return localStorage.getItem(ACCESS_KEY)
 }
 
 export function getRefreshToken() {
   return localStorage.getItem(REFRESH_KEY)
 }
 
+export function setTokens({ access, refresh } = {}) {
+  if (access) localStorage.setItem(ACCESS_KEY, access)
+  if (refresh) localStorage.setItem(REFRESH_KEY, refresh)
+  session.authenticated = Boolean(getRefreshToken())
+}
+
+export function isAuthenticated() {
+  return Boolean(getRefreshToken())
+}
+
 export function getUser() {
-  try {
-    const raw = localStorage.getItem(USER_KEY)
-    return raw ? JSON.parse(raw) : { username: 'Opérateur PWA', initials: 'OP' }
-  } catch {
-    return null
-  }
+  return session.user
 }
 
 export function setUser(user) {
+  session.user = user
   localStorage.setItem(USER_KEY, JSON.stringify(user))
 }
 
-export function logout() {
+/** Initiales pour l'avatar : « Alice Martin » -> AM, « alice » -> AL. */
+export function userInitials(user) {
+  const name = (user?.full_name || user?.username || '?').trim()
+  const parts = name.split(/\s+/)
+  const initials = parts.length > 1 ? parts[0][0] + parts[1][0] : name.slice(0, 2)
+  return initials.toUpperCase()
+}
+
+export function logout({ reason = '' } = {}) {
   localStorage.removeItem(ACCESS_KEY)
   localStorage.removeItem(REFRESH_KEY)
   localStorage.removeItem(USER_KEY)
+  session.user = null
+  session.authenticated = false
+  // Données d'organisation mises en cache par le Service Worker : à ne pas
+  // laisser à l'utilisateur suivant d'un appareil partagé.
+  if (typeof caches !== 'undefined') {
+    for (const name of PRIVATE_CACHES) caches.delete(name).catch(() => {})
+  }
+  window.dispatchEvent(new CustomEvent('digidoc:logout', { detail: { reason } }))
 }

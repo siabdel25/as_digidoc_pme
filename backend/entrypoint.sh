@@ -73,6 +73,12 @@ if not User.objects.filter(username=username).exists():
     print('  -> superutilisateur créé')
 else:
     print('  -> déjà existant')
+# Multi-tenant : l'admin doit appartenir à une organisation pour utiliser la PWA.
+from documents.models import Membership, Organization
+user = User.objects.get(username=username)
+if not Membership.objects.filter(user=user).exists():
+    Membership.objects.create(user=user, organization=Organization.get_default())
+    print('  -> rattaché à l\'organisation par défaut')
 " || log "AVERTISSEMENT : création du superutilisateur impossible."
     fi
     ;;

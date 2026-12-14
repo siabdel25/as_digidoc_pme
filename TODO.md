@@ -1,6 +1,6 @@
 # TODO — Digidoc PME (MVP livré, reste à faire)
 
-> État au 2026-12-09. Le MVP est **fonctionnel et vérifié** (37 tests pytest,
+> État au 2026-12-14. Le MVP est **fonctionnel et vérifié** (86 tests pytest,
 > stack Docker 7 services `healthy`, parcours PWA → Celery → HITL testé).
 > Ce fichier liste ce qui a été **volontairement laissé hors périmètre** ou
 > simule, par ordre de priorité.
@@ -11,31 +11,33 @@ Légende : `[ ]` à faire · `[x]` fait · `[~]` partiel / squelette en place.
 
 ## 🔴 P0 — Bloquant avant toute mise en production
 
-- [ ] **Authentification réelle (JWT)**
-  - Le token `dev-mvp-token` n'est accepté qu'en `DEBUG` (`backend/documents/middleware.py`).
-  - Étapes : `pip install djangorestframework-simplejwt`, ajouter
-    `rest_framework_simplejwt.authentication.JWTAuthentication` dans
-    `REST_FRAMEWORK["DEFAULT_AUTHENTICATION_CLASSES"]`, endpoints
-    `POST /api/token/`, `POST /api/token/refresh/`, retirer
-    `documents.middleware.JWTBearerMiddleware` de `MIDDLEWARE`.
-  - Le frontend est déjà prêt : intercepteur de refresh sur 401 dans
-    `frontend/src/services/api.js` (appelle `${baseURL}/token/refresh/`).
-  - Écran de connexion à créer (`Login.vue`) qui alimente `services/auth.js::setTokens`.
-
-- [ ] **Multi-tenant** : champ `organization` (FK) sur `Document`, sur `uploaded_by`,
-  et filtrage de TOUS les querysets (liste, détail, stats, transitions).
-  Aujourd'hui l'API est ouverte : toute requête voit tous les documents.
-
-- [ ] **Pipeline IA réel (`PROCESSING_MODE=real`)**
-  - `backend/documents/ai_pipeline.py::_extract_real()` lève volontairement une
-    `ExtractionError` : brancher PDF → images (PyMuPDF) → PaddleOCR → Qwen 2.5-VL
-    (serveur vLLM compatible OpenAI, JSON guidé).
-  - Ajouter le service `vlm-inference` (compose, profil GPU) prévu au cahier des charges.
-  - Garder **le même contrat de sortie** `ExtractionResult` pour ne rien casser.
-
-- [ ] **Secrets** : régénérer `DJANGO_SECRET_KEY`, `POSTGRES_PASSWORD`,
-  `DJANGO_SUPERUSER_PASSWORD`, `FLOWER_PASSWORD` (`.env.example` contient des
-  valeurs de démonstration explicites).
+- [x] **Authentification réelle (JWT)** — SimpleJWT : `POST /api/token/`,
+  `POST /api/token/refresh/`, `GET /api/me/` ; `IsAuthenticated` par défaut
+  (seul `/api/version/` reste public). Middleware `dev-mvp-token` supprimé.
+  Frontend : écran `/login`, garde du routeur, menu utilisateur + déconnexion
+  (vide aussi les caches API/médias du Service Worker).
+- [x] **Multi-tenant** — modèles `Organization` / `Membership` (un utilisateur =
+  une organisation), FK `organization` sur les 3 documents, filtrage de la liste,
+  du détail, des stats, des transitions et de l'upload (`documents/tenancy.py`).
+  Document d'une autre organisation -> 404 ; compte sans organisation -> 403.
+  Migrations 0004–0006 : documents et utilisateurs existants rattachés à
+  l'organisation par défaut (vérifié sur une copie de la base PostgreSQL).
+  Watcher / démo -> organisation `DEFAULT_ORGANIZATION_SLUG`.
+- [~] **Pipeline IA réel (`PROCESSING_MODE=real`)** — `documents/ai_real.py` :
+  PyMuPDF / Pillow -> PaddleOCR (optionnel) -> Qwen 2.5-VL (vLLM, JSON contraint
+  par schéma) -> normalisation, contrôles de cohérence, score de confiance.
+  VLM injoignable = retry, réponse inexploitable = REJECTED. Service compose
+  `vlm-inference` (profil `gpu`), image backend `BACKEND_INSTALL_GROUP=ai`.
+  Testé avec un VLM **simulé** (23 tests). Reste :
+  - [ ] installer `nvidia-container-toolkit` sur l'hôte (Docker n'a pas de runtime NVIDIA) ;
+  - [ ] premier run réel : `docker compose --profile gpu up -d` (≈ 7 Go de modèle
+    + image vLLM : prévoir l'espace disque) puis calibrer le seuil de confiance
+    sur de vrais scans ;
+  - [ ] valider le build `INSTALL_GROUP=ai` (paddlepaddle, non construit ici).
+- [~] **Secrets** — `scripts/generate-secrets.sh [--write] [--include-db]` ;
+  Django refuse de démarrer en `DEBUG=False` avec une clé de démonstration ;
+  plus de mot de passe `admin` par défaut dans le compose (superuser, Flower).
+  - [ ] lancer le script sur l'environnement cible (le `.env` local n'a pas été modifié).
 
 ## 🟠 P1 — Robustesse produit
 
@@ -67,7 +69,7 @@ Légende : `[ ]` à faire · `[x]` fait · `[~]` partiel / squelette en place.
 - [ ] **Observabilité** : Flower (déjà présent, profil `monitoring`), Prometheus +
   Grafana sur `celery_queue_length` et `documents_service.latency`, Sentry DSN.
 - [ ] **Tests frontend** : Vitest + Playwright (upload, offline, transitions).
-  Aujourd'hui seul le backend a des tests (50 : API, FSM, tâches, jeu de démo).
+  Aujourd'hui seul le backend a des tests (86 : API, auth/tenancy, FSM, tâches, IA réelle simulée, démo).
 - [ ] **Tests d'intégration Celery réels** : une CI `docker compose up` +
   upload + attente `SUBMITTED`.
 - [ ] **PostgreSQL** : index GIN déjà en place (`raw_json_data`, migration 0001).

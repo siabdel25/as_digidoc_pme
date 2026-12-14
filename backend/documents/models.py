@@ -120,6 +120,69 @@ def document_upload_path(instance: "Document", filename: str) -> str:
 
 
 # ===========================================================================
+# Multi-tenant : organisation (PME cliente) et appartenance des utilisateurs
+# ===========================================================================
+class Organization(models.Model):
+    """
+    Locataire (« tenant ») : une PME cliente de la plateforme.
+
+    Chaque document appartient à exactement une organisation ; l'API ne montre
+    à un utilisateur QUE les documents de son organisation (voir
+    `documents.tenancy`). Les canaux sans utilisateur (File Watcher, jeux de
+    démo) écrivent dans l'organisation par défaut (`DEFAULT_ORGANIZATION_SLUG`).
+    """
+
+    name = models.CharField(max_length=150, verbose_name="Nom")
+    slug = models.SlugField(max_length=60, unique=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        verbose_name = "Organisation"
+        verbose_name_plural = "Organisations"
+        ordering = ["name"]
+
+    def __str__(self) -> str:
+        return self.name
+
+    @classmethod
+    def get_default(cls) -> "Organization":
+        """Organisation des canaux sans utilisateur (créée à la volée si absente)."""
+        slug = settings.DEFAULT_ORGANIZATION_SLUG
+        org, _ = cls.objects.get_or_create(
+            slug=slug, defaults={"name": settings.DEFAULT_ORGANIZATION_NAME}
+        )
+        return org
+
+
+class Membership(models.Model):
+    """
+    Rattachement d'un utilisateur à SON organisation (un seul tenant par
+    utilisateur : suffisant pour une PME, et sans ambiguïté côté API).
+    """
+
+    user = models.OneToOneField(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.CASCADE,
+        related_name="membership",
+        verbose_name="Utilisateur",
+    )
+    organization = models.ForeignKey(
+        Organization,
+        on_delete=models.CASCADE,
+        related_name="memberships",
+        verbose_name="Organisation",
+    )
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        verbose_name = "Appartenance"
+        verbose_name_plural = "Appartenances"
+
+    def __str__(self) -> str:
+        return f"{self.user} → {self.organization}"
+
+
+# ===========================================================================
 # Document (modèle ABSTRAIT)
 # ===========================================================================
 class Document(models.Model):
@@ -154,6 +217,13 @@ class Document(models.Model):
         default=Source.PWA.value,
         db_index=True,
         verbose_name="Canal d'ingestion",
+    )
+    # Tenant propriétaire : TOUTES les requêtes API filtrent sur ce champ.
+    organization = models.ForeignKey(
+        Organization,
+        on_delete=models.PROTECT,
+        related_name="+",
+        verbose_name="Organisation",
     )
     uploaded_at = models.DateTimeField(auto_now_add=True, db_index=True)
     uploaded_by = models.ForeignKey(

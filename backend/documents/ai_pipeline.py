@@ -7,13 +7,12 @@ Deux modes, sélectionnés par le réglage `PROCESSING_MODE` :
     du fichier (sha256) pour dériver un faux JSON STABLE et réaliste. Le même
     fichier produit toujours le même résultat : pratique pour les tests.
 
-  * "real" : squelette prêt à brancher
-        - rasterisation des PDF avec PyMuPDF (fitz) ;
-        - OCR avec PaddleOCR (CPU) -> texte + bounding boxes ;
-        - VLM Qwen 2.5-VL via un serveur compatible OpenAI (vLLM + guided JSON).
-    Les paquets ne sont PAS dans requirements.txt : ils sont lourds et inutiles
-    au MVP. Pour activer : `pip install pymupdf paddleocr openai` et lancez les
-    workers sur une machine avec GPU (ou un serveur vLLM dédié).
+  * "real" : implémenté dans `ai_real.py`
+        - rasterisation des PDF avec PyMuPDF, photos redressées avec Pillow ;
+        - OCR PaddleOCR (optionnel, OCR_ENGINE=paddle|none) ;
+        - VLM Qwen 2.5-VL via un serveur compatible OpenAI (service compose
+          `vlm-inference`, vLLM) avec sortie contrainte par schéma JSON.
+    Les paquets lourds sont dans requirements-ai.txt (image INSTALL_GROUP=ai).
 
 Le contrat de sortie est IDENTIQUE dans les deux modes : un dict JSON
 (`ExtractionResult.payload`) directement stocké dans `Document.raw_json_data`
@@ -232,25 +231,7 @@ def _extract_mock(file_path: str, *, filename: str, hint: str) -> ExtractionResu
 # Mode REAL (squelette prêt à brancher)
 # ---------------------------------------------------------------------------
 def _extract_real(file_path: str, *, filename: str, hint: str) -> ExtractionResult:
-    """
-    Pipeline réel : PDF -> images -> PaddleOCR -> Qwen 2.5-VL -> JSON.
+    """Pipeline réel : pages -> PaddleOCR -> Qwen 2.5-VL -> JSON (voir ai_real.py)."""
+    from .ai_real import extract_real  # import local : ai_real importe ce module
 
-    Squelette volontairement minimal : chaque étape est isolée pour être
-    testable et remplaçable indépendamment (DocTR à la place de PaddleOCR,
-    Surya, etc.).
-    """
-    try:
-        import fitz  # PyMuPDF  # noqa: F401
-        from paddleocr import PaddleOCR  # noqa: F401
-        from openai import OpenAI  # noqa: F401
-    except ImportError as exc:  # pragma: no cover - dépend de l'environnement de prod
-        raise ExtractionError(
-            "PROCESSING_MODE=real mais les paquets IA ne sont pas installés "
-            "(pymupdf, paddleocr, openai)."
-        ) from exc
-
-    raise ExtractionError(
-        "Pipeline réel non câblé dans ce MVP : branchez ci-dessous "
-        "`_pdf_to_images()` -> `_run_paddleocr()` -> `_call_qwen_vl()` "
-        "et mappez la réponse sur `ExtractionResult`."
-    )
+    return extract_real(file_path, filename=filename, hint=hint)

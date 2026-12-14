@@ -1,0 +1,22 @@
+# ---------------------------------------------------------------------------
+# Digidoc PME - Dépendances du pipeline IA réel (PROCESSING_MODE=real)
+#
+# Installées dans l'image backend avec :
+#   BACKEND_INSTALL_GROUP=ai docker compose build
+# Le VLM (Qwen 2.5-VL) ne tourne PAS ici : il est servi par le service compose
+# `vlm-inference` (vLLM, profil "gpu"). Les workers ne font que :
+#   - rasteriser les PDF (PyMuPDF) et redresser les photos (Pillow) ;
+#   - l'OCR PaddleOCR (CPU par défaut, OCR_DEVICE=cuda pour le GPU) ;
+#   - appeler le VLM en HTTP (bibliothèque standard, pas de SDK openai).
+# ---------------------------------------------------------------------------
+-r requirements.txt
+
+pymupdf==2.2
+pillow==13.0.0
+# Photos HEIC/HEIF des iPhone (optionnel : sans lui, ces fichiers sont rejetés)
+pillow-heif>=0.22,<2
+
+# OCR (auxiliaire : guide le VLM et contrôle le numéro de document).
+# Retirer ces deux lignes + OCR_ENGINE=none pour une image plus légère.
+paddleocr>=3.0,<4
+paddlepaddle>=3.0,<4

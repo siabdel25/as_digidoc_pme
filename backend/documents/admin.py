@@ -10,7 +10,15 @@ from django.contrib import admin
 from django.contrib.contenttypes.admin import GenericTabularInline
 from django.utils.html import format_html
 
-from .models import DeliveryNote, DocumentLineItem, DocumentStatusLog, Invoice, Quote
+from .models import (
+    DeliveryNote,
+    DocumentLineItem,
+    DocumentStatusLog,
+    Invoice,
+    Membership,
+    Organization,
+    Quote,
+)
 
 STATUS_COLORS = {
     "PENDING": "#6c757d",
@@ -19,6 +27,34 @@ STATUS_COLORS = {
     "VERIFIED": "#198754",
     "REJECTED": "#dc3545",
 }
+
+
+class MembershipInline(admin.TabularInline):
+    model = Membership
+    extra = 1
+    autocomplete_fields = ("user",)
+
+
+@admin.register(Organization)
+class OrganizationAdmin(admin.ModelAdmin):
+    """Tenants : on y rattache les utilisateurs (un utilisateur = une organisation)."""
+
+    list_display = ("name", "slug", "member_count", "created_at")
+    search_fields = ("name", "slug")
+    prepopulated_fields = {"slug": ("name",)}
+    inlines = [MembershipInline]
+
+    @admin.display(description="Membres")
+    def member_count(self, obj):
+        return obj.memberships.count()
+
+
+@admin.register(Membership)
+class MembershipAdmin(admin.ModelAdmin):
+    list_display = ("user", "organization", "created_at")
+    list_filter = ("organization",)
+    search_fields = ("user__username", "user__email", "organization__name")
+    autocomplete_fields = ("user", "organization")
 
 
 @admin.register(DocumentStatusLog)
@@ -53,13 +89,15 @@ class LineItemInline(GenericTabularInline):
 class BaseDocumentAdmin(admin.ModelAdmin):
     """Mixin commun aux trois documents."""
 
-    list_display = ("id", "number", "status_badge", "source", "uploaded_at",
+    list_display = ("id", "number", "status_badge", "organization", "source", "uploaded_at",
                     "confidence_score", "retry_count")
-    list_filter = ("status", "source", "extraction_status", "uploaded_at")
+    list_filter = ("organization", "status", "source", "extraction_status", "uploaded_at")
+    list_select_related = ("organization",)
     search_fields = ("number",)
     readonly_fields = ("status", "source", "raw_json_data", "extraction_status",
                        "confidence_score", "retry_count", "error_message",
-                       "processed_at", "uploaded_at", "updated_at", "uploaded_by")
+                       "processed_at", "uploaded_at", "updated_at", "uploaded_by",
+                       "organization")
     date_hierarchy = "uploaded_at"
     list_per_page = 25
     inlines = [LineItemInline]  # -> generic_inlineformset_factory(model=DocumentLineItem)

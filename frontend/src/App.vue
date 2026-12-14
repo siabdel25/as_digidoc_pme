@@ -8,13 +8,15 @@
  * - toast global pour les erreurs réseau / uploads différés.
  */
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
-import { useRoute } from 'vue-router'
-import { getAccessToken } from '@/services/auth'
+import { useRoute, useRouter } from 'vue-router'
+import { logout, session, userInitials } from '@/services/auth'
+import { authApi } from '@/services/api'
 import { currentVersion, formatReleaseDate, loadVersion } from '@/services/version'
 import { pendingItems, startSyncWatcher } from '@/services/uploadQueue'
 import AboutModal from '@/components/AboutModal.vue'
 
 const route = useRoute()
+const router = useRouter()
 
 // ---------------------------------------------------------------------------
 // Réseau
@@ -57,7 +59,25 @@ function onUploadsSynced() {
   showToast('Les documents en attente ont été envoyés.', 'success')
 }
 
+// ---------------------------------------------------------------------------
+// Session : redirection vers /login à la déconnexion (ou expiration du refresh)
+// ---------------------------------------------------------------------------
+function onLogout(event) {
+  if (route.meta?.public) return
+  const query = {}
+  if (route.fullPath !== '/') query.next = route.fullPath
+  if (event.detail?.reason) query.reason = event.detail.reason
+  router.replace({ name: 'login', query })
+}
+
+function signOut() {
+  logout()
+}
+
 onMounted(() => {
+  window.addEventListener('digidoc:logout', onLogout)
+  // Profil (nom, organisation) à jour au démarrage si une session existe.
+  if (session.authenticated) authApi.me().catch(() => {})
   loadVersion().then((info) => (version.value = info))
   window.addEventListener('online', updateOnline)
   window.addEventListener('offline', updateOnline)
@@ -69,6 +89,7 @@ onMounted(() => {
 })
 
 onBeforeUnmount(() => {
+  window.removeEventListener('digidoc:logout', onLogout)
   window.removeEventListener('online', updateOnline)
   window.removeEventListener('offline', updateOnline)
   window.removeEventListener('digidoc:sw', onSwEvent)
@@ -95,7 +116,8 @@ const versionLabel = computed(() => version.value.label || 'v?')
 const releaseLabel = computed(() => formatReleaseDate(version.value.release_date))
 
 const isUpload = computed(() => route.path.startsWith('/upload'))
-const hasToken = computed(() => Boolean(getAccessToken()))
+const isPublicPage = computed(() => Boolean(route.meta?.public))
+const initials = computed(() => userInitials(session.user))
 
 function applyUpdate() {
   swUpdate.value?.(true)
@@ -112,7 +134,7 @@ function applyUpdate() {
         <span>Digidoc <span class="fw-light">PME</span></span>
       </RouterLink>
 
-      <div class="d-none d-md-flex gap-2">
+      <div v-if="!isPublicPage" class="d-none d-md-flex gap-2">
         <RouterLink
           v-for="link in links"
           :key="link.to"
@@ -134,14 +156,32 @@ function applyUpdate() {
           <i class="bi bi-info-circle"></i> À propos
           <span class="badge text-bg-light ms-1">{{ versionLabel }}</span>
         </button>
-        <span
-          class="badge user-select-none"
-          :class="hasToken ? 'text-bg-light' : 'text-bg-warning'"
-          :title="hasToken ? 'JWT présent dans les en-têtes Axios' : 'Aucun token JWT'"
-        >
-          <i class="bi bi-shield-lock"></i>
-          <span class="d-none d-sm-inline ms-1">JWT</span>
-        </span>
+        <div v-if="session.authenticated && !isPublicPage" class="dropdown">
+          <button
+            type="button"
+            class="btn btn-sm btn-outline-light d-inline-flex align-items-center gap-2"
+            data-bs-toggle="dropdown"
+            aria-expanded="false"
+            :title="session.user?.organization?.name || 'Compte'"
+          >
+            <span class="badge rounded-pill text-bg-light">{{ initials }}</span>
+            <span class="d-none d-lg-inline text-truncate" style="max-width: 12rem">
+              {{ session.user?.organization?.name || session.user?.username }}
+            </span>
+          </button>
+          <ul class="dropdown-menu dropdown-menu-end">
+            <li class="dropdown-item-text small">
+              <div class="fw-semibold">{{ session.user?.full_name || session.user?.username }}</div>
+              <div class="text-body-secondary">{{ session.user?.organization?.name }}</div>
+            </li>
+            <li><hr class="dropdown-divider" /></li>
+            <li>
+              <button type="button" class="dropdown-item" @click="signOut">
+                <i class="bi bi-box-arrow-right"></i> Se déconnecter
+              </button>
+            </li>
+          </ul>
+        </div>
         <span v-if="pendingCount" class="badge text-bg-warning" title="Uploads en attente de réseau">
           <i class="bi bi-cloud-arrow-up"></i> {{ pendingCount }}
         </span>
@@ -200,7 +240,7 @@ function applyUpdate() {
   </footer>
 
   <!-- ======================= Barre basse (mobile) ======================= -->
-  <nav class="d-md-none fixed-bottom bg-white border-top shadow-sm d-flex" style="padding-bottom: var(--safe-bottom)">
+  <nav v-if="!isPublicPage" class="d-md-none fixed-bottom bg-white border-top shadow-sm d-flex" style="padding-bottom: var(--safe-bottom)">
     <RouterLink
       to="/"
       class="flex-fill text-center text-decoration-none py-2 touch-target"

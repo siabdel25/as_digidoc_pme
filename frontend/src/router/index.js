@@ -5,8 +5,15 @@
  * afin qu'un rafraîchissement sur /upload ou /documents/invoice/12 fonctionne.
  */
 import { createRouter, createWebHistory } from 'vue-router'
+import { isAuthenticated } from '@/services/auth'
 
 const routes = [
+  {
+    path: '/login',
+    name: 'login',
+    component: () => import('@/views/Login.vue'),
+    meta: { title: 'Connexion', public: true }
+  },
   {
     path: '/',
     name: 'dashboard',
@@ -34,6 +41,17 @@ const router = createRouter({
   history: createWebHistory(import.meta.env.BASE_URL),
   routes,
   scrollBehavior: () => ({ top: 0 })
+})
+
+// Garde d'authentification : toute page non `public` exige une session JWT.
+router.beforeEach((to) => {
+  if (!to.meta?.public && !isAuthenticated()) {
+    return { name: 'login', query: to.fullPath !== '/' ? { next: to.fullPath } : {} }
+  }
+  if (to.name === 'login' && isAuthenticated()) {
+    return { path: '/' }
+  }
+  return true
 })
 
 router.afterEach((to) => {

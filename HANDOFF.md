@@ -15,9 +15,10 @@
 | PostgreSQL 17 (JSONB + GIN) | ✅ migré, données de démo présentes |
 | Frontend Vue 3 + Bootstrap 5 + `vite-plugin-pwa` 2.0 | ✅ build, SW actif hors ligne |
 | Docker (backend non-root, frontend nginx non-root) | ✅ 7 services `healthy` |
-| Tests backend | ✅ **37 passed** (`pytest`) |
-| Persistance JWT réelle | ❌ token de démo `dev-mvp-token` (DEBUG) |
-| Pipeline IA | ⚠️ `mock` ; `real` = squelette |
+| Tests backend | ✅ **86 passed** (`pytest`) |
+| Authentification | ✅ JWT SimpleJWT (`/api/token/`), écran `/login` |
+| Multi-tenant | ✅ `Organization` / `Membership`, API filtrée par organisation |
+| Pipeline IA | ✅ `real` câblé (`ai_real.py`, testé avec VLM simulé) ; ⚠️ jamais exécuté sur GPU |
 | Stack laissée démarrée | oui (voir §2) |
 
 Détail des restes : `TODO.md`. Procédures & pièges : `NOTE.md` (à lire avant de toucher au code).

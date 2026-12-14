@@ -22,10 +22,11 @@ RUN apt-get update \
  && rm -rf /var/lib/apt/lists/*
 
 # production (défaut) | development : "development" ajoute pytest & co.
+# ai : production + pipeline IA réel (PyMuPDF, Pillow, PaddleOCR).
 ARG INSTALL_GROUP=production
 
 WORKDIR /build
-COPY requirements.txt requirements-dev.txt ./
+COPY requirements.txt requirements-dev.txt requirements-ai.txt ./
 
 # Venv dédié : on le copie tel quel dans l'étape runtime.
 RUN python -m venv /opt/venv
@@ -35,6 +36,8 @@ RUN pip install --upgrade pip wheel
 
 RUN if [ "$INSTALL_GROUP" = "development" ]; then \
         pip install -r requirements-dev.txt; \
+    elif [ "$INSTALL_GROUP" = "ai" ]; then \
+        pip install -r requirements-ai.txt; \
     else \
         pip install -r requirements.txt; \
     fi \
@@ -46,6 +49,8 @@ RUN if [ "$INSTALL_GROUP" = "development" ]; then \
 # ---------------------------------------------------------------------------
 FROM python:3.12-slim AS runtime
 
+ARG INSTALL_GROUP=production
+
 ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
     PYTHONFAULTHANDLER=1 \
@@ -54,8 +59,12 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
 
 # Runtime : libpq (psycopg), curl (healthcheck), tini (gestion des signaux PID 1)
 # pour que `docker stop` envoie bien SIGTERM à Gunicorn / Celery.
+# Groupe "ai" : bibliothèques système d'OpenCV / Paddle (libGL, glib, OpenMP).
 RUN apt-get update \
  && apt-get install -y --no-install-recommends libpq5 curl tini \
+ && if [ "$INSTALL_GROUP" = "ai" ]; then \
+        apt-get install -y --no-install-recommends libgl1 libglib2.0-0 libgomp1; \
+    fi \
  && rm -rf /var/lib/apt/lists/* \
  && groupadd --system --gid 1000 app \
  && useradd --system --uid 1000 --gid app --create-home --home-dir /home/app --shell /usr/sbin/nologin app

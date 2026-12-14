@@ -35,7 +35,8 @@ x-backend-common: &backend-common
     context: ./backend
     dockerfile: Dockerfile
     args:
-      INSTALL_GROUP: production
+      # production | ai (pipeline IA réel : PyMuPDF + PaddleOCR) | development
+      INSTALL_GROUP: ${BACKEND_INSTALL_GROUP:-production}
   image: digidoc-pme/backend:latest
   # Variables communes à l'API, aux workers et au watcher.
   environment: &backend-env
@@ -46,6 +47,11 @@ x-backend-common: &backend-common
     DJANGO_CORS_ALLOWED_ORIGINS: ${DJANGO_CORS_ALLOWED_ORIGINS:-http://localhost}
     DJANGO_TIME_ZONE: ${DJANGO_TIME_ZONE:-Europe/Paris}
     DJANGO_MEDIA_ROOT: /app/media
+    # Authentification JWT & multi-tenant
+    JWT_ACCESS_LIFETIME_MINUTES: ${JWT_ACCESS_LIFETIME_MINUTES:-15}
+    JWT_REFRESH_LIFETIME_DAYS: ${JWT_REFRESH_LIFETIME_DAYS:-7}
+    DEFAULT_ORGANIZATION_SLUG: ${DEFAULT_ORGANIZATION_SLUG:-default}
+    DEFAULT_ORGANIZATION_NAME: ${DEFAULT_ORGANIZATION_NAME:-Organisation par défaut}
     # Base PostgreSQL
     DB_HOST: db
     DB_PORT: "5432"
@@ -58,6 +64,15 @@ x-backend-common: &backend-common
     # Pipeline IA : "mock" (MVP, aucune dépendance GPU) ou "real"
     PROCESSING_MODE: ${PROCESSING_MODE:-mock}
     OCR_DEVICE: ${OCR_DEVICE:-cpu}
+    OCR_ENGINE: ${OCR_ENGINE:-paddle}
+    OCR_LANG: ${OCR_LANG:-fr}
+    VLM_BASE_URL: ${VLM_BASE_URL:-http://vlm-inference:8000/v1}
+    VLM_MODEL: ${VLM_MODEL:-Qwen/Qwen2.5-VL-7B-Instruct-AWQ}
+    VLM_API_KEY: ${VLM_API_KEY:-}
+    VLM_TIMEOUT: ${VLM_TIMEOUT:-180}
+    VLM_MAX_TOKENS: ${VLM_MAX_TOKENS:-2048}
+    VLM_MAX_PAGES: ${VLM_MAX_PAGES:-3}
+    PDF_RENDER_DPI: ${PDF_RENDER_DPI:-150}
     # Jeu de démonstration « PME fictive » (manage.py demo_company)
     DEMO_DATASET_DIR: /data/demo
     # Simulateur IA de la démo : renvoie la vérité terrain du manifeste au
@@ -144,10 +159,12 @@ services:
     environment:
       <<: *backend-env
       BACKEND_ROLE: web
-      # Admin créé automatiquement au premier démarrage (idempotent).
+      # Admin créé automatiquement au premier démarrage (idempotent) et
+      # rattaché à l'organisation par défaut. Mot de passe vide -> pas de
+      # création (aucun repli sur un mot de passe connu).
       DJANGO_SUPERUSER_USERNAME: ${DJANGO_SUPERUSER_USERNAME:-admin}
       DJANGO_SUPERUSER_EMAIL: ${DJANGO_SUPERUSER_EMAIL:-admin@digidoc.local}
-      DJANGO_SUPERUSER_PASSWORD: ${DJANGO_SUPERUSER_PASSWORD:-admin}
+      DJANGO_SUPERUSER_PASSWORD: ${DJANGO_SUPERUSER_PASSWORD:-}
     ports:
       # API accessible directement (debug, tests Postman) ; le frontend passe
       # par le réseau interne docker.
@@ -288,6 +305,57 @@ services:
         max-file: "3"
 
   # ---------------------------------------------------------------------------
+  # OPTIONNEL — Serveur VLM (Qwen 2.5-VL via vLLM, API compatible OpenAI)
+  #   Prérequis : GPU NVIDIA + nvidia-container-toolkit sur l'hôte.
+  #   BACKEND_INSTALL_GROUP=ai docker compose build
+  #   PROCESSING_MODE=real DEMO_AI_ENABLED=false (dans .env)
+  #   docker compose --profile gpu up -d
+  # Le premier démarrage télécharge le modèle (~7 Go pour la version AWQ) dans
+  # le volume `hf_cache`. Modèle par défaut : 7B quantifié AWQ, qui tient dans
+  # 12 Go de VRAM ; avec ≥ 24 Go : VLM_MODEL=Qwen/Qwen2.5-VL-7B-Instruct.
+  # Les workers attendent ce service : tant qu'il est injoignable, les
+  # documents sont ré-enfilés (retries bornés), pas rejetés.
+  # ---------------------------------------------------------------------------
+  vlm-inference:
+    image: ${VLLM_IMAGE:-vllm/vllm-openai:v0.8.5}
+    profiles: ["gpu"]
+    command:
+      - --model
+      - ${VLM_MODEL:-Qwen/Qwen2.5-VL-7B-Instruct-AWQ}
+      - --max-model-len
+      - "${VLM_MAX_MODEL_LEN:-16384}"
+      - --max-num-seqs
+      - "${VLM_MAX_NUM_SEQS:-4}"
+      - --gpu-memory-utilization
+      - "${VLM_GPU_MEMORY_UTILIZATION:-0.90}"
+      - --limit-mm-per-prompt
+      - image=${VLM_MAX_PAGES:-3}
+    environment:
+      HF_TOKEN: ${HF_TOKEN:-}
+    volumes:
+      - hf_cache:/root/.cache/huggingface
+    ipc: host
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: 1
+              capabilities: [gpu]
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fsS http://localhost:8000/health || exit 1"]
+      interval: 30s
+      timeout: 5s
+      retries: 5
+      start_period: 15m   # téléchargement + chargement du modèle
+    restart: unless-stopped
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+
+  # ---------------------------------------------------------------------------
   # OPTIONNEL — Flower, monitoring des files Celery
   #   docker compose --profile monitoring up -d flower
   #   http://localhost:5555
@@ -304,7 +372,7 @@ services:
       - config
       - flower
       - --port=5555
-      - --basic-auth=${FLOWER_USER:-admin}:${FLOWER_PASSWORD:-admin}
+      - --basic-auth=${FLOWER_USER:-admin}:${FLOWER_PASSWORD:?Définissez FLOWER_PASSWORD dans .env (scripts/generate-secrets.sh)}
     ports:
       - "${FLOWER_PORT:-5555}:5555"
     depends_on:
@@ -317,6 +385,8 @@ services:
 #   digidoc-demo-data        -> manifeste + justificatifs fictifs (demo_company)
 # -----------------------------------------------------------------------------
 volumes:
+  hf_cache:
+    name: digidoc-hf-cache
   postgres_data:
     name: digidoc-postgres-data
   redis_data:

@@ -58,9 +58,13 @@ curl http://localhost/api/documents/stats/
 ### Tester le pipeline de bout en bout
 
 ```bash
+# 0) Obtenir un JWT (compte rattaché à une organisation, cf. admin › Organisations)
+TOKEN=$(curl -s -X POST http://localhost/api/token/ -H "Content-Type: application/json" \
+  -d '{"username":"admin","password":"<mot de passe>"}' | python3 -c "import sys,json; print(json.load(sys.stdin)['access'])")
+
 # 1) Upload via l'API (file HIGH_PRIORITY)
 curl -X POST http://localhost/api/documents/upload/ \
-  -H "Authorization: Bearer dev-mvp-token" \
+  -H "Authorization: Bearer $TOKEN" \
   -F "file=@/chemin/vers/facture.jpg" -F "source=PWA" -F "document_type=invoice"
 
 # 2) Le worker HIGH traite le document (PENDING -> PROCESSING -> SUBMITTED)
@@ -113,12 +117,13 @@ digiDocPME/
 │   │   ├── models.py           Document (abstrait, FSM) + Invoice/Quote/DeliveryNote
 │   │   │                       + DocumentLineItem (FK générique) + DocumentStatusLog
 │   │   ├── tasks.py            process_document (OCR/VLM simulé, retries bornés)
-│   │   ├── ai_pipeline.py      modes "mock" (MVP) et "real" (PaddleOCR + Qwen2.5-VL)
+│   │   ├── ai_pipeline.py      point d'entrée : modes "mock" (démo) et "real"
+│   │   ├── ai_real.py          mode "real" : PyMuPDF -> PaddleOCR -> Qwen2.5-VL (vLLM)
+│   │   ├── tenancy.py          isolation multi-tenant (organisation de l'utilisateur)
 │   │   ├── services.py         routage source -> file Celery, création de document
 │   │   ├── serializers.py      validation d'upload (MIME/magic bytes/taille)
 │   │   ├── views.py            upload, liste paginée filtrée, détail, transitions
 │   │   ├── signals.py          side-effects FSM : journal d'audit + notification
-│   │   ├── middleware.py       Bearer token (dev-mvp-token) en DEBUG
 │   │   ├── admin.py            inspection JSONB, lignes, historique
 │   │   ├── management/commands/watch_inbox.py   File Watcher (dédoublonné SHA-256)
 │   │   ├── migrations/         0001 (schéma + index GIN JSONB), 0002 (watcher)
@@ -188,9 +193,9 @@ obligatoire : les séquences d'identifiants sont indépendantes par table.
 ## 7. Frontend & PWA
 
 * **Axios** (`src/services/api.js`) : intercepteur de requête ajoutant
-  `Authorization: Bearer <JWT>` (token de démo `dev-mvp-token`), intercepteur de
-  réponse avec **refresh automatique sur 401** (`/api/token/refresh/`, prêt pour
-  SimpleJWT) et messages d'erreur DRF lisibles.
+  `Authorization: Bearer <JWT>` (SimpleJWT, écran `/login`), intercepteur de
+  réponse avec **refresh automatique sur 401** (`/api/token/refresh/`), retour à
+  l'écran de connexion si la session a expiré, et messages d'erreur DRF lisibles.
 * **Dashboard** : cartes d'agrégats, recherche debouncée, filtres statut/type/dates,
   pagination serveur, rafraîchissement automatique pendant le traitement,
   tableau qui devient des cartes sur mobile.
@@ -240,8 +245,8 @@ sont expliquées à l'utilisateur, avec repli sur l'input fichier.
 
 ## 10. Évolutions recommandées (hors MVP)
 
-1. **Multi-tenant** : ajouter `organization` sur `Document`, filtrer chaque queryset,
-   remplacer `dev-mvp-token` par SimpleJWT + rôles (opérateur / validateur).
+1. **Rôles** (opérateur / validateur) au sein d'une organisation — le JWT et
+   l'isolation multi-tenant sont en place (P0 du TODO).
 2. **UUID global** sur Document (supprime l'ambiguïté `id` entre tables et simplifie les tâches).
 3. **HITL complet** : édition des champs extraits (`PATCH`) avant `verify`.
 4. **WebSocket / SSE** au lieu du polling pour la progression.

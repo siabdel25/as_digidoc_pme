@@ -64,7 +64,7 @@ def enqueue_document(doc_id: int, *, source: str, document_type: str) -> str:
 
 
 def create_document_from_upload(*, uploaded_file, source: str, document_type: str,
-                                uploaded_by=None) -> Document:
+                                uploaded_by=None, organization=None) -> Document:
     """
     Crée le document concret (PENDING), sans l'enfiler.
 
@@ -74,8 +74,14 @@ def create_document_from_upload(*, uploaded_file, source: str, document_type: st
     """
     from .serializers import DOCUMENT_TYPE_MODELS
 
+    from .models import Organization
+
     model = DOCUMENT_TYPE_MODELS[document_type]
+    # Canaux sans utilisateur (File Watcher, démo) : organisation par défaut.
+    if organization is None:
+        organization = Organization.get_default()
     return model.objects.create(
+        organization=organization,
         original_file=uploaded_file,
         source=source,
         uploaded_by=uploaded_by,
@@ -85,8 +91,8 @@ def create_document_from_upload(*, uploaded_file, source: str, document_type: st
     )
 
 
-def build_dashboard_stats() -> dict:
-    """Agrégats pour les cartes du dashboard (une seule requête par sous-type)."""
+def build_dashboard_stats(organization) -> dict:
+    """Agrégats d'UNE organisation pour les cartes du dashboard (une requête par sous-type)."""
     from django.db.models import Count
 
     from .models import DeliveryNote, Invoice, Quote
@@ -95,7 +101,7 @@ def build_dashboard_stats() -> dict:
     by_type = {"invoice": 0, "quote": 0, "deliverynote": 0}
 
     for model in (Invoice, Quote, DeliveryNote):
-        rows = model.objects.values("status").annotate(n=Count("id"))
+        rows = model.objects.filter(organization=organization).values("status").annotate(n=Count("id"))
         for row in rows:
             counters[row["status"]] += row["n"]
             by_type[model._meta.model_name] += row["n"]

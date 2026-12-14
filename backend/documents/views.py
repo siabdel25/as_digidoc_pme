@@ -7,6 +7,11 @@ Vues API (Django REST Framework).
     GET    /api/documents/<type>/<id>/     détail (JSON IA, lignes, historique, transitions)
     POST   /api/documents/<type>/<id>/transition/   verify / reject (Human-in-the-Loop)
     GET    /api/documents/choices/         métadonnées (statuts, types, sources) pour l'UI
+    GET    /api/me/                        utilisateur connecté + organisation
+
+Multi-tenant : chaque vue restreint ses querysets à l'organisation de
+l'utilisateur (`tenancy.organization_for`). Un document d'une autre
+organisation répond 404, comme s'il n'existait pas.
 """
 
 from __future__ import annotations
@@ -42,6 +47,7 @@ from .serializers import (
     DocumentListSerializer,
     DocumentUploadSerializer,
 )
+from .tenancy import organization_for
 from .services import (
     build_dashboard_stats,
     create_document_from_upload,
@@ -79,6 +85,27 @@ class VersionView(APIView):
 
 
 # ===========================================================================
+# Utilisateur courant (en-tête de la PWA)
+# ===========================================================================
+class MeView(APIView):
+    """GET /api/me/ — identité et organisation de l'utilisateur connecté."""
+
+    def get(self, request):
+        organization = organization_for(request)
+        user = request.user
+        full_name = user.get_full_name().strip()
+        return Response(
+            {
+                "username": user.get_username(),
+                "full_name": full_name,
+                "email": user.email,
+                "is_staff": user.is_staff,
+                "organization": {"slug": organization.slug, "name": organization.name},
+            }
+        )
+
+
+# ===========================================================================
 # Upload
 # ===========================================================================
 class DocumentUploadView(APIView):
@@ -105,6 +132,7 @@ class DocumentUploadView(APIView):
         serializer = DocumentUploadSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
         data = serializer.validated_data
+        organization = organization_for(request)
 
         # 1) Persistance dans une transaction : le document est créé atomiquement.
         with transaction.atomic():
@@ -112,7 +140,8 @@ class DocumentUploadView(APIView):
                 uploaded_file=data["file"],
                 source=data["source"],
                 document_type=data["document_type"],
-                uploaded_by=request.user if request.user.is_authenticated else None,
+                uploaded_by=request.user,
+                organization=organization,
             )
         doc_type, doc_pk = doc.document_type, doc.pk
         queue = queue_for(doc.source)
@@ -199,6 +228,7 @@ class DocumentViewSet(mixins.ListModelMixin, viewsets.GenericViewSet):
         if source and source not in Source.values():
             raise ValidationError({"source": f"Source invalide : {source!r}."})
 
+        organization = organization_for(request)
         date_from = self._parse_date(request, "date_from")
         date_to = self._parse_date(request, "date_to")
         search = request.query_params.get("search", "").strip()
@@ -206,7 +236,7 @@ class DocumentViewSet(mixins.ListModelMixin, viewsets.GenericViewSet):
         querysets = []
         for doc_type in types:
             model = DOCUMENT_TYPE_MODELS[doc_type]
-            qs = model.objects.all()
+            qs = model.objects.filter(organization=organization)
             if statuses:
                 qs = qs.filter(status__in=statuses)
             if source:
@@ -300,7 +330,7 @@ class DocumentViewSet(mixins.ListModelMixin, viewsets.GenericViewSet):
     # ------------------------------------------------------------------
     @action(detail=False, methods=["get"], url_path="stats")
     def stats(self, request):
-        return Response(build_dashboard_stats())
+        return Response(build_dashboard_stats(organization_for(request)))
 
     # ------------------------------------------------------------------
     # GET /api/documents/choices/
@@ -341,20 +371,24 @@ class DocumentDetailView(APIView):
     serializer_class = DocumentDetailSerializer
 
     @staticmethod
-    def _get_document(slug: str, pk: int):
-        """Document + lignes préchargées (aucun problème N+1 sur le détail)."""
+    def _get_document(request, slug: str, pk: int):
+        """
+        Document de l'organisation courante + lignes préchargées (pas de N+1).
+        Hors organisation -> 404 (on ne révèle pas l'existence du document).
+        """
         model = TYPE_BY_SLUG.get(slug)
         if model is None:
             raise _Http404("Type de document inconnu.")
-        return get_object_or_404(model.objects.prefetch_related("lines"), pk=pk)
+        queryset = model.objects.filter(organization=organization_for(request))
+        return get_object_or_404(queryset.prefetch_related("lines"), pk=pk)
 
     def get(self, request, slug, pk):
-        doc = self._get_document(slug, pk)
+        doc = self._get_document(request, slug, pk)
         self._attach_history(doc)
         return Response(self.serializer_class(doc, context={"request": request}).data)
 
     def post(self, request, slug, pk):
-        doc = self._get_document(slug, pk)
+        doc = self._get_document(request, slug, pk)
 
         action_name = (request.data or {}).get("action", "")
         if action_name not in ("verify", "reject"):
@@ -364,10 +398,10 @@ class DocumentDetailView(APIView):
             )
 
         transition = getattr(doc, doc.transition_name(action_name))
-        user = request.user if request.user.is_authenticated else None
+        user = request.user
         # `reload()` recrée l'instance : on ne pose que `_fsm_request_user`,
         # résolu par signals.py (l'acteur survit ainsi au rechargement).
-        doc._fsm_request_user = user or "pwa-anonymous"
+        doc._fsm_request_user = user
         reason = str((request.data or {}).get("reason", ""))[:2000]
 
         try:
@@ -377,7 +411,7 @@ class DocumentDetailView(APIView):
                     # transition du FSM n'acceptent aucun argument métier, et
                     # `signals.py` la récupère pour le journal d'audit.
                     doc.last_transition_reason = reason
-                doc._fsm_request_user = user or "pwa-anonymous"
+                doc._fsm_request_user = user
                 transition()
                 doc.save()
             # Rechargement compatible django-fsm 5 (voir Document.reload()) :

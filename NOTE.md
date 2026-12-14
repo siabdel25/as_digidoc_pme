@@ -233,13 +233,16 @@ l'identique au `up` suivant. Seul `down -v` les supprime.
 ### 5.6 Vérifications rapides
 
 ```bash
+# JWT (l'API exige une authentification depuis la mise en place du P0)
+TOKEN=$(curl -s -X POST http://127.0.0.1:18080/api/token/ -H "Content-Type: application/json" \
+  -d '{"username":"admin","password":"<mot de passe>"}' | python3 -c "import sys,json; print(json.load(sys.stdin)['access'])")
 # santé
-curl -s http://127.0.0.1:18080/api/documents/stats/
+curl -s -H "Authorization: Bearer $TOKEN" http://127.0.0.1:18080/api/documents/stats/
 # upload puis suivre l'état
 curl -s -X POST http://127.0.0.1:18080/api/documents/upload/ \
-  -H "Authorization: Bearer dev-mvp-token" \
+  -H "Authorization: Bearer $TOKEN" \
   -F "file=@photo.jpg" -F "source=PWA" -F "document_type=invoice"
-curl -s http://127.0.0.1:18080/api/documents/invoice/1/ | python3 -m json.tool
+curl -s -H "Authorization: Bearer $TOKEN" http://127.0.0.1:18080/api/documents/invoice/1/ | python3 -m json.tool
 # tests
 cd backend && ../.venv-dev/bin/python -m pytest -q
 # build frontend à sec

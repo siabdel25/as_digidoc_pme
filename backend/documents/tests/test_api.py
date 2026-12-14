@@ -16,8 +16,18 @@ LIST_URL = "/api/documents/"
 
 
 @pytest.fixture
-def client():
-    return APIClient()
+def client(django_user_model):
+    """
+    Client authentifié, membre de l'organisation par défaut : celle où les
+    fabriques (`make_document`) et le File Watcher créent leurs documents.
+    """
+    from documents.models import Membership, Organization
+
+    user = django_user_model.objects.create_user("operateur", password="x")
+    Membership.objects.create(user=user, organization=Organization.get_default())
+    api_client = APIClient()
+    api_client.force_authenticate(user)
+    return api_client
 
 
 # ---------------------------------------------------------------------------
@@ -203,7 +213,7 @@ def test_verify_transition(client):
     assert body["status"] == "VERIFIED"
     # L'historique est trié du plus récent au plus ancien (DocumentStatusLog.Meta)
     assert body["history"][0]["transition"] == "verify"
-    assert body["history"][0]["actor"] == "user:pwa-anonymous"
+    assert body["history"][0]["actor"] == "user:operateur"
 
 
 def test_reject_transition(client):
@@ -260,11 +270,6 @@ def test_stats_and_choices(client):
     assert {c["value"] for c in choices["statuses"]} == {
         "PENDING", "PROCESSING", "SUBMITTED", "VERIFIED", "REJECTED"
     }
-
-
-def test_bearer_token_is_accepted(client):
-    response = client.get(LIST_URL, HTTP_AUTHORIZATION="Bearer dev-mvp-token")
-    assert response.status_code == 200
 
 
 # ---------------------------------------------------------------------------
