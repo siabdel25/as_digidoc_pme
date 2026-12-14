@@ -52,7 +52,7 @@ Vérification de l'installation :
 
 ```bash
 docker compose ps                     # 7 services "healthy"
-curl http://localhost/api/documents/stats/
+curl http://localhost/api/version/      # public ; le reste de l'API exige un JWT
 ```
 
 ### Tester le pipeline de bout en bout

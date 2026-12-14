@@ -93,7 +93,7 @@ EXPOSE 8000
 # Healthcheck du serveur HTTP. Il n'est exécuté QUE par les conteneurs qui
 # servent l'API : les workers Celery écrasent HEALTHCHECK dans compose.
 HEALTHCHECK --interval=30s --timeout=5s --start-period=40s --retries=3 \
-    CMD curl -fsS "http://127.0.0.1:8000/api/documents/stats/" > /dev/null || exit 1
+    CMD curl -fsS "http://127.0.0.1:8000/api/version/" > /dev/null || exit 1
 
 ENTRYPOINT ["/usr/bin/tini", "--", "/app/entrypoint.sh"]
 

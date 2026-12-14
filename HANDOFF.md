@@ -98,8 +98,8 @@ Doc produit : `README.md`.
 ```bash
 cd digiDocPME
 docker compose ps                          # doivent être "healthy"
-curl -s http://127.0.0.1:18080/api/documents/stats/   # {"total": N, ...}
-cd backend && ../.venv-dev/bin/python -m pytest -q    # 37 passed
+curl -s http://127.0.0.1:18080/api/version/           # public (le reste exige un JWT)
+cd backend && ../.venv-dev/bin/python -m pytest -q    # 86 passed
 cd ../frontend && npm run build                        # OK (~2 s)
 ```
 
