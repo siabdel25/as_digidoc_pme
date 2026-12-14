@@ -115,10 +115,10 @@ class DocumentListSerializer(serializers.ModelSerializer):
     class Meta:
         model = Invoice  # n'importe quel sous-type : mêmes champs communs
         fields = (
-            "id", "document_type", "document_type_label", "status", "status_label",
+            "id", "uuid", "document_type", "document_type_label", "status", "status_label",
             "source", "source_label", "uploaded_at", "processed_at",
             "extraction_status", "confidence_score", "retry_count", "error_message",
-            "file_url", "metadata",
+            "file_url", "metadata", "deleted_at", "is_deleted",
         )
 
     def get_status_label(self, obj) -> str:
@@ -186,11 +186,18 @@ class DocumentDetailSerializer(DocumentListSerializer):
     history = serializers.SerializerMethodField()
     document_fields = serializers.SerializerMethodField()
 
+    is_editable = serializers.BooleanField(read_only=True)
+    editable_fields = serializers.SerializerMethodField()
+
     class Meta(DocumentListSerializer.Meta):
         fields = DocumentListSerializer.Meta.fields + (
             "raw_json_data", "lines", "available_transitions", "history",
             "document_fields", "uploaded_at", "updated_at",
+            "is_editable", "editable_fields",
         )
+
+    def get_editable_fields(self, obj) -> list[str]:
+        return list(obj.EDITABLE_FIELDS)
 
     def get_available_transitions(self, obj) -> list[str]:
         return obj.get_available_transitions()
@@ -218,10 +225,64 @@ class DocumentDetailSerializer(DocumentListSerializer):
                 "new_status": log.new_status,
                 "transition": log.transition_name,
                 "actor": log.actor_label,
+                "message": log.message,
                 "created_at": log.created_at,
             }
             for log in logs
         ]
+
+
+# ---------------------------------------------------------------------------
+# Correction humaine (PATCH)
+# ---------------------------------------------------------------------------
+class LineInputSerializer(serializers.Serializer):
+    """Ligne saisie par l'opérateur (remplace l'ensemble des lignes extraites)."""
+
+    description = serializers.CharField(max_length=500)
+    quantity = serializers.DecimalField(max_digits=10, decimal_places=3,
+                                        min_value=Decimal("0"), default=Decimal("1"))
+    unit_price = serializers.DecimalField(max_digits=12, decimal_places=2,
+                                          allow_null=True, required=False, default=None)
+    tax_rate = serializers.DecimalField(max_digits=5, decimal_places=2,
+                                        min_value=Decimal("0"), max_value=Decimal("100"),
+                                        default=Decimal("20.00"))
+
+
+def correction_fields_serializer(model):
+    """ModelSerializer partiel limité aux `EDITABLE_FIELDS` du sous-type."""
+    meta = type("Meta", (), {"model": model, "fields": model.EDITABLE_FIELDS,
+                             "extra_kwargs": {"number": {"allow_blank": False}}})
+    return type(f"{model.__name__}CorrectionSerializer",
+                (serializers.ModelSerializer,), {"Meta": meta})
+
+
+class DocumentCorrectionSerializer(serializers.Serializer):
+    """
+    Entrée de `PATCH /api/documents/<uuid>/` :
+
+        { "fields": { "number": "FA-12", "total_amount": "120.00", ... },
+          "lines":  [ { "description": ..., "quantity": ..., ... } ] }   (optionnel)
+
+    Les clés inconnues de `fields` sont refusées (et non ignorées) : une faute
+    de frappe côté client ne doit pas passer pour une correction enregistrée.
+    """
+
+    fields = serializers.DictField(required=False, default=dict)
+    lines = LineInputSerializer(many=True, required=False, allow_null=True, default=None)
+
+    def validate(self, attrs):
+        doc = self.context["document"]
+        unknown = sorted(set(attrs["fields"]) - set(doc.EDITABLE_FIELDS))
+        if unknown:
+            raise serializers.ValidationError(
+                {"fields": f"Champs non modifiables : {', '.join(unknown)}."})
+        inner = correction_fields_serializer(type(doc))(doc, data=attrs["fields"], partial=True)
+        if not inner.is_valid():
+            raise serializers.ValidationError({"fields": inner.errors})
+        attrs["fields"] = inner.validated_data
+        if not attrs["fields"] and attrs.get("lines") is None:
+            raise serializers.ValidationError("Aucune correction fournie.")
+        return attrs
 
 
 # ---------------------------------------------------------------------------

@@ -2,7 +2,7 @@
  * Routage (vue-router 4, mode history).
  *
  * Nginx doit servir index.html pour toute route inconnue (`try_files ... /index.html`)
- * afin qu'un rafraîchissement sur /upload ou /documents/invoice/12 fonctionne.
+ * afin qu'un rafraîchissement sur /upload ou /documents/<uuid> fonctionne.
  */
 import { createRouter, createWebHistory } from 'vue-router'
 import { isAuthenticated } from '@/services/auth'
@@ -27,6 +27,15 @@ const routes = [
     meta: { title: 'Nouveau document' }
   },
   {
+    // Identifiant global du document (liens des notifications, de la liste…)
+    path: '/documents/:uuid([0-9a-fA-F-]{36})',
+    name: 'document',
+    component: () => import('@/views/DocumentDetail.vue'),
+    props: true,
+    meta: { title: 'Vérification' }
+  },
+  {
+    // Ancien format (type + id) : toujours accepté, réécrit vers l'uuid.
     path: '/documents/:slug/:id',
     name: 'document-detail',
     component: () => import('@/views/DocumentDetail.vue'),

@@ -14,11 +14,16 @@
 | Celery 5.7 + Redis, 2 files + 2 workers | ✅ fonctionnel (routage vérifié) |
 | PostgreSQL 17 (JSONB + GIN) | ✅ migré, données de démo présentes |
 | Frontend Vue 3 + Bootstrap 5 + `vite-plugin-pwa` 2.0 | ✅ build, SW actif hors ligne |
-| Docker (backend non-root, frontend nginx non-root) | ✅ 7 services `healthy` |
-| Tests backend | ✅ **86 passed** (`pytest`) |
+| Docker (backend non-root, frontend nginx non-root) | ✅ 8 services (dont `celery-beat`, P1) |
+| Tests backend | ✅ **106 passed** (`pytest`) |
 | Authentification | ✅ JWT SimpleJWT (`/api/token/`), écran `/login` |
 | Multi-tenant | ✅ `Organization` / `Membership`, API filtrée par organisation |
 | Pipeline IA | ✅ `real` câblé (`ai_real.py`, testé avec VLM simulé) ; ⚠️ jamais exécuté sur GPU |
+| HITL / reprise / corbeille | ✅ corrections `PATCH`, `reprocess`, corbeille + purge RGPD (celery-beat) |
+| Identifiant document | ✅ `uuid` global (API + PWA `/documents/<uuid>`) |
+| Temps réel | ✅ SSE `/api/events/` (Redis pub/sub) ; polling de secours |
+| Notifications | ✅ e-mail + Web Push codés ; ⚠️ SMTP / VAPID à configurer, push non testé en navigateur |
+| Upload hors ligne | ✅ Background Sync + file par utilisateur ; ⚠️ non testé en navigateur |
 | Stack laissée démarrée | oui (voir §2) |
 
 Détail des restes : `TODO.md`. Procédures & pièges : `NOTE.md` (à lire avant de toucher au code).
@@ -99,7 +104,7 @@ Doc produit : `README.md`.
 cd digiDocPME
 docker compose ps                          # doivent être "healthy"
 curl -s http://127.0.0.1:18080/api/version/           # public (le reste exige un JWT)
-cd backend && ../.venv-dev/bin/python -m pytest -q    # 86 passed
+cd backend && ../.venv-dev/bin/python -m pytest -q    # 106 passed
 cd ../frontend && npm run build                        # OK (~2 s)
 ```
 

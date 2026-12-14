@@ -16,5 +16,8 @@ psycopg[binary]==3.3.10
 celery[redis]==5.7.0
 redis==8.2.0
 
+# Notifications Web Push (VAPID)
+pywebpush==2.5.0
+
 # Serveur WSGI de production
 gunicorn==27.0.1

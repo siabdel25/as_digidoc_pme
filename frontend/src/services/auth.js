@@ -13,6 +13,7 @@
  * /login (ce module ne dépend pas du routeur, pour éviter un import circulaire).
  */
 import { reactive } from 'vue'
+import { saveSessionMirror } from './offlineStore'
 
 const ACCESS_KEY = 'digidoc.access_token'
 const REFRESH_KEY = 'digidoc.refresh_token'
@@ -46,6 +47,21 @@ export function setTokens({ access, refresh } = {}) {
   if (access) localStorage.setItem(ACCESS_KEY, access)
   if (refresh) localStorage.setItem(REFRESH_KEY, refresh)
   session.authenticated = Boolean(getRefreshToken())
+  mirrorSession()
+}
+
+/**
+ * Copie de la session dans IndexedDB pour le Service Worker (Background Sync
+ * des uploads hors ligne : il n'a pas accès à localStorage). `username` sert à
+ * n'envoyer QUE les fichiers mis en file par l'utilisateur connecté.
+ */
+function mirrorSession() {
+  const refresh = getRefreshToken()
+  saveSessionMirror(
+    refresh
+      ? { access: getAccessToken(), refresh, username: session.user?.username || null }
+      : null
+  )
 }
 
 export function isAuthenticated() {
@@ -59,6 +75,7 @@ export function getUser() {
 export function setUser(user) {
   session.user = user
   localStorage.setItem(USER_KEY, JSON.stringify(user))
+  mirrorSession()
 }
 
 /** Initiales pour l'avatar : « Alice Martin » -> AM, « alice » -> AL. */
@@ -79,6 +96,15 @@ export function logout({ reason = '' } = {}) {
   // laisser à l'utilisateur suivant d'un appareil partagé.
   if (typeof caches !== 'undefined') {
     for (const name of PRIVATE_CACHES) caches.delete(name).catch(() => {})
+  }
+  saveSessionMirror(null)
+  // Notifications push : cet appareil ne doit plus recevoir celles du compte
+  // (le serveur supprime l'abonnement au prochain envoi, réponse 410).
+  if (typeof navigator !== 'undefined' && navigator.serviceWorker?.controller) {
+    navigator.serviceWorker.ready
+      .then((registration) => registration.pushManager?.getSubscription())
+      .then((subscription) => subscription?.unsubscribe())
+      .catch(() => {})
   }
   window.dispatchEvent(new CustomEvent('digidoc:logout', { detail: { reason } }))
 }

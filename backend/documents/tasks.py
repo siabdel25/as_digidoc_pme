@@ -246,6 +246,9 @@ def process_document(self, doc_id: int, document_type: str | None = None):
         return {"doc_id": doc_id, "result": "not_found"}
 
     # --- Idempotence ------------------------------------------------------
+    if doc.deleted_at is not None:
+        logger.info("process_document: doc %s à la corbeille, ignoré.", doc_id)
+        return {"doc_id": doc_id, "result": "skipped", "status": "TRASHED"}
     if doc.status != DocumentStatus.PENDING.value:
         logger.info("process_document: doc %s déjà en %s, ignoré.", doc_id, doc.status)
         return {"doc_id": doc_id, "result": "skipped", "status": doc.status}
@@ -366,26 +369,54 @@ def _finalize_reject(doc, reason: str, *, document_type: str | None = None):
 # Tâches annexes
 # ===========================================================================
 @shared_task(name="documents.reprocess_document")
-def reprocess_document(doc_id: int):
+def reprocess_document(doc_id: int, document_type: str | None = None):
     """
-    Relance un document rejeté après correction du fichier : on crée une
-    transition "reject -> pending" impossible via la FSM (pas de retour arrière
-    prévu). On expose donc un rollback contrôlé, réservé aux opérateurs.
+    Relance un document REJECTED via la transition FSM `reprocess()`
+    (REJECTED -> PENDING, auditée). Même chemin que l'action API
+    `{"action": "reprocess"}` ; utile depuis un shell ou un script d'exploitation.
     """
     from .models import DocumentStatus
+    from .services import reprocess
 
     try:
-        doc = _get_document(doc_id)
+        doc = _get_document(doc_id, document_type)
     except LookupError:
         return {"doc_id": doc_id, "result": "not_found"}
 
-    if doc.status != DocumentStatus.REJECTED.value:
+    if doc.status != DocumentStatus.REJECTED.value or doc.deleted_at is not None:
         return {"doc_id": doc_id, "result": "skipped", "status": doc.status}
 
-    doc.__class__.objects.filter(pk=doc.pk).update(
-        status=DocumentStatus.PENDING.value, error_message="", retry_count=0
-    )
-    from .services import enqueue_document
-
-    enqueue_document(doc_id, source=doc.source, document_type=doc.document_type)
+    with transaction.atomic():
+        doc._fsm_actor = "celery:reprocess"
+        reprocess(doc)
     return {"doc_id": doc_id, "result": "requeued"}
+
+
+@shared_task(
+    name="documents.send_document_notification",
+    autoretry_for=(ConnectionError, TimeoutError),
+    retry_backoff=30,
+    max_retries=3,
+)
+def send_document_notification(document_type: str, doc_id: int, transition: str,
+                                actor_id: int | None = None):
+    """E-mail + Web Push d'une transition (voir documents.notifications)."""
+    from .notifications import deliver
+
+    try:
+        doc = _get_document(doc_id, document_type)
+    except LookupError:
+        return {"doc_id": doc_id, "result": "not_found"}
+    if doc.deleted_at is not None:
+        return {"doc_id": doc_id, "result": "skipped"}
+    sent = deliver(doc, transition, exclude_user_id=actor_id)
+    logger.info("Notification %s doc=%s#%s : %s", transition, document_type, doc_id, sent)
+    return {"doc_id": doc_id, "result": "sent", **sent}
+
+
+@shared_task(name="documents.purge_documents")
+def purge_documents():
+    """Tâche nocturne (celery-beat) : corbeille expirée + politique de rétention."""
+    from .services import purge_expired_documents
+
+    return purge_expired_documents()

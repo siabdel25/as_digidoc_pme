@@ -75,7 +75,7 @@ WORKDIR /app
 COPY --from=builder --chown=app:app /opt/venv /opt/venv
 
 # Code applicatif.
-COPY --chown=app:app manage.py ./
+COPY --chown=app:app manage.py gunicorn.conf.py ./
 COPY --chown=app:app config ./config
 COPY --chown=app:app documents ./documents
 COPY --chown=app:app entrypoint.sh ./entrypoint.sh
@@ -99,11 +99,5 @@ ENTRYPOINT ["/usr/bin/tini", "--", "/app/entrypoint.sh"]
 
 # Commande par défaut : API Gunicorn. Les workers Celery et le watcher
 # remplacent cette commande dans docker-compose.yml.
-CMD ["gunicorn", "config.wsgi:application", \
-     "--bind", "0.0.0.0:8000", \
-     "--workers", "3", \
-     "--threads", "2", \
-     "--worker-class", "gthread", \
-     "--timeout", "90", \
-     "--access-logfile", "-", \
-     "--error-logfile", "-"]
+# Réglages (workers, threads pour les flux SSE…) : gunicorn.conf.py.
+CMD ["gunicorn", "config.wsgi:application", "--config", "gunicorn.conf.py"]

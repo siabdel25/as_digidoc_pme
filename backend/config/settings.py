@@ -229,6 +229,70 @@ CELERY_TASK_EAGER_PROPAGATES = False  # les erreurs sont gérées par la tâche 
 # config/celery.py, où elles doivent de toute façon être connues AVANT que
 # `apply_async(queue=...)` ne soit appelé.
 
+# Tâches périodiques (service compose `celery-beat`).
+from celery.schedules import crontab  # noqa: E402
+
+CELERY_BEAT_SCHEDULE = {
+    "purge-documents-nightly": {
+        "task": "documents.purge_documents",
+        "schedule": crontab(hour=3, minute=30),
+        "options": {"queue": "NORMAL_PRIORITY"},
+    },
+}
+
+# ---------------------------------------------------------------------------
+# Corbeille & rétention (RGPD)
+# ---------------------------------------------------------------------------
+# Un document mis à la corbeille reste restaurable pendant ce délai, puis il
+# est PURGÉ (fichier, lignes, historique) par la tâche nocturne.
+TRASH_RETENTION_DAYS = env.int("TRASH_RETENTION_DAYS", default=30)
+# Durée de conservation des documents terminés (VERIFIED / REJECTED), en jours.
+# 0 = conservation illimitée (défaut). Attention : les pièces comptables
+# doivent en général être conservées 10 ans (art. L123-22 du Code de commerce).
+DOCUMENT_RETENTION_DAYS = env.int("DOCUMENT_RETENTION_DAYS", default=0)
+
+# ---------------------------------------------------------------------------
+# Temps réel (Server-Sent Events via Redis pub/sub)
+# ---------------------------------------------------------------------------
+REALTIME_EVENTS_ENABLED = env.bool("REALTIME_EVENTS_ENABLED", default=True) and not RUNNING_TESTS
+REALTIME_REDIS_URL = env("REALTIME_REDIS_URL", default=CELERY_BROKER_URL)
+# Durée d'une connexion SSE : le client se reconnecte ensuite automatiquement
+# (libère régulièrement les threads Gunicorn).
+EVENTS_STREAM_SECONDS = env.int("EVENTS_STREAM_SECONDS", default=25)
+EVENTS_HEARTBEAT_SECONDS = env.int("EVENTS_HEARTBEAT_SECONDS", default=10)
+
+# ---------------------------------------------------------------------------
+# Notifications (e-mail + Web Push) sur submit / reject
+# ---------------------------------------------------------------------------
+# URL publique de la PWA, utilisée dans les liens des notifications.
+FRONTEND_URL = env("FRONTEND_URL", default="http://localhost").rstrip("/")
+NOTIFY_EMAIL_ENABLED = env.bool("NOTIFY_EMAIL_ENABLED", default=True)
+# Django 6.1 : `MAILERS` remplace les réglages EMAIL_* (dépréciés).
+# EMAIL_BACKEND=console (défaut en DEBUG) affiche les e-mails dans les logs.
+# (`or` : une variable présente mais vide, cas du compose, vaut « non définie ».)
+_EMAIL_BACKEND = env("EMAIL_BACKEND", default="") or ("console" if DEBUG else "smtp")
+if _EMAIL_BACKEND == "smtp":
+    MAILERS = {
+        "default": {
+            "BACKEND": "django.core.mail.backends.smtp.EmailBackend",
+            "OPTIONS": {
+                "host": env("EMAIL_HOST", default="localhost"),
+                "port": env.int("EMAIL_PORT", default=587),
+                "username": env("EMAIL_HOST_USER", default="") or None,
+                "password": env("EMAIL_HOST_PASSWORD", default="") or None,
+                "use_tls": env.bool("EMAIL_USE_TLS", default=True),
+                "timeout": env.int("EMAIL_TIMEOUT", default=15),
+            },
+        }
+    }
+else:
+    MAILERS = {"default": {"BACKEND": f"django.core.mail.backends.{_EMAIL_BACKEND}.EmailBackend"}}
+DEFAULT_FROM_EMAIL = env("DEFAULT_FROM_EMAIL", default="Digidoc PME <noreply@digidoc.local>")
+# Web Push : clés VAPID générées par `manage.py vapid_keys`. Vides = désactivé.
+VAPID_PUBLIC_KEY = env("VAPID_PUBLIC_KEY", default="")
+VAPID_PRIVATE_KEY = env("VAPID_PRIVATE_KEY", default="")
+VAPID_SUBJECT = env("VAPID_SUBJECT", default="mailto:admin@digidoc.local")
+
 # ---------------------------------------------------------------------------
 # Pipeline IA (OCR + VLM)
 # ---------------------------------------------------------------------------

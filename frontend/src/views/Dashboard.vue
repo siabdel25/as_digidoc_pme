@@ -9,11 +9,14 @@
  *  - recherche (debounce 350 ms), filtres statut / type / dates ;
  *  - pagination serveur (count / page / num_pages renvoyés par l'API) ;
  *  - tableau Bootstrap responsive (cartes empilées sur mobile) ;
- *  - rafraîchissement automatique tant que des documents sont en cours (polling 5 s).
+ *  - mise à jour en temps réel (SSE, services/events.js) ; polling 5 s de secours
+ *    si le flux est coupé et que des documents sont en cours ;
+ *  - corbeille : bascule « Corbeille », restauration d'un document.
  */
 import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
-import { documentsApi, typeSlug } from '@/services/api'
+import { documentsApi } from '@/services/api'
+import { onDocumentEvent, realtime } from '@/services/events'
 import StatusBadge from '@/components/StatusBadge.vue'
 import TypeIcon from '@/components/TypeIcon.vue'
 
@@ -28,6 +31,8 @@ const loading = ref(false)
 const error = ref('')
 const pageInfo = reactive({ count: 0, page: 1, num_pages: 1, page_size: 20 })
 const stats = ref(null)
+const showTrash = ref(route.query.trash === '1')
+const restoring = ref('')
 
 const filters = reactive({
   status: '', // '' = tous
@@ -63,6 +68,7 @@ async function loadDocuments() {
   Object.entries(filters).forEach(([key, value]) => {
     if (value) params[key] = value
   })
+  if (showTrash.value) params.trash = '1'
   try {
     const { data } = await documentsApi.list(params)
     documents.value = data.results
@@ -87,14 +93,47 @@ async function loadStats() {
   }
 }
 
-/** Polling : ne recharge la liste que s'il reste des documents en cours. */
+/** Polling de secours : seulement sans temps réel, et s'il reste des documents en cours. */
 async function pollIfProcessing() {
+  if (realtime.connected) return
   if (!(stats.value?.by_status?.PROCESSING || stats.value?.by_status?.PENDING)) return
   await Promise.all([loadDocuments(), loadStats()])
 }
 
+/** Événement temps réel : rechargement groupé (plusieurs événements -> un appel). */
+let refreshTimer = null
+function onEvent() {
+  window.clearTimeout(refreshTimer)
+  refreshTimer = window.setTimeout(() => {
+    loadDocuments()
+    loadStats()
+  }, 300)
+}
+
 let pollTimer = null
 let searchTimer = null
+let stopEvents = null
+
+function toggleTrash() {
+  showTrash.value = !showTrash.value
+  const query = { ...route.query }
+  if (showTrash.value) query.trash = '1'
+  else delete query.trash
+  router.replace({ query })
+  goToPage(1)
+}
+
+async function restoreDocument(doc) {
+  restoring.value = doc.uuid
+  try {
+    await documentsApi.restore({ uuid: doc.uuid })
+    await Promise.all([loadDocuments(), loadStats()])
+  } catch (err) {
+    error.value = err.userMessage || 'Restauration impossible.'
+  } finally {
+    restoring.value = ''
+  }
+}
 
 // ---------------------------------------------------------------------------
 // Interactions
@@ -129,7 +168,7 @@ function goToPage(page) {
 
 function resetFilters() {
   Object.assign(filters, { status: '', type: '', source: '', search: '', date_from: '', date_to: '' })
-  router.replace({ query: {} })
+  router.replace({ query: showTrash.value ? { trash: '1' } : {} })
   goToPage(1)
 }
 
@@ -166,7 +205,7 @@ function formatAmount(meta) {
 }
 
 function openDocument(doc) {
-  router.push({ name: 'document-detail', params: { slug: typeSlug(doc.document_type), id: doc.id } })
+  router.push({ name: 'document', params: { uuid: doc.uuid } })
 }
 
 function percent(value) {
@@ -186,12 +225,15 @@ const cards = computed(() => [
 onMounted(async () => {
   if (route.query.search) filters.search = String(route.query.search)
   await Promise.all([loadDocuments(), loadStats()])
+  stopEvents = onDocumentEvent(onEvent)
   pollTimer = window.setInterval(pollIfProcessing, 5000)
 })
 
 onBeforeUnmount(() => {
   window.clearInterval(pollTimer)
   window.clearTimeout(searchTimer)
+  window.clearTimeout(refreshTimer)
+  stopEvents?.()
 })
 </script>
 
@@ -200,19 +242,38 @@ onBeforeUnmount(() => {
     <!-- En-tête -->
     <div class="d-flex flex-wrap align-items-center justify-content-between gap-2 mb-3">
       <div>
-        <h1 class="h4 mb-0">Documents</h1>
+        <h1 class="h4 mb-0">{{ showTrash ? 'Corbeille' : 'Documents' }}</h1>
         <p class="text-secondary small mb-0">
           {{ pageInfo.count }} document<span v-if="pageInfo.count > 1">s</span>
           <span v-if="stats"> · moteur IA : {{ stats.processing_mode }}</span>
+          <span v-if="realtime.connected" class="text-success"> · <i class="bi bi-broadcast"></i> temps réel</span>
         </p>
       </div>
-      <RouterLink to="/upload" class="btn btn-primary">
-        <i class="bi bi-plus-lg"></i> Nouveau document
-      </RouterLink>
+      <div class="d-flex gap-2">
+        <button
+          type="button"
+          class="btn"
+          :class="showTrash ? 'btn-secondary' : 'btn-outline-secondary'"
+          :aria-pressed="showTrash"
+          @click="toggleTrash"
+        >
+          <i class="bi" :class="showTrash ? 'bi-arrow-left' : 'bi-trash3'"></i>
+          {{ showTrash ? 'Retour aux documents' : 'Corbeille' }}
+          <span v-if="!showTrash && stats?.trash" class="badge text-bg-light ms-1">{{ stats.trash }}</span>
+        </button>
+        <RouterLink v-if="!showTrash" to="/upload" class="btn btn-primary">
+          <i class="bi bi-plus-lg"></i> Nouveau document
+        </RouterLink>
+      </div>
+    </div>
+
+    <div v-if="showTrash" class="alert alert-secondary small">
+      <i class="bi bi-info-circle"></i>
+      Les documents de la corbeille sont supprimés définitivement (fichier compris) à l'issue du délai de conservation.
     </div>
 
     <!-- Cartes d'agrégats -->
-    <div class="row g-2 g-md-3 mb-3">
+    <div v-if="!showTrash" class="row g-2 g-md-3 mb-3">
       <div v-for="card in cards" :key="card.key" class="col-6 col-md-3">
         <div class="card stat-card h-100">
           <div class="card-body d-flex align-items-center gap-3 py-3">
@@ -305,16 +366,16 @@ onBeforeUnmount(() => {
             </tr>
             <tr v-else-if="!documents.length">
               <td colspan="7" class="text-center py-5 text-secondary">
-                <i class="bi bi-inbox fs-2 d-block mb-2"></i>
-                Aucun document ne correspond aux filtres.
-                <div class="mt-2">
+                <i class="bi fs-2 d-block mb-2" :class="showTrash ? 'bi-trash3' : 'bi-inbox'"></i>
+                {{ showTrash ? 'La corbeille est vide.' : 'Aucun document ne correspond aux filtres.' }}
+                <div v-if="!showTrash" class="mt-2">
                   <RouterLink to="/upload" class="btn btn-sm btn-primary">Scanner un document</RouterLink>
                 </div>
               </td>
             </tr>
             <tr
               v-for="doc in documents"
-              :key="`${doc.document_type}-${doc.id}`"
+              :key="doc.uuid"
               role="button"
               @click="openDocument(doc)"
             >
@@ -348,9 +409,19 @@ onBeforeUnmount(() => {
               </td>
               <td data-label="Reçu le" class="small">{{ formatDate(doc.uploaded_at) }}</td>
               <td data-label="Détail" class="text-end">
+                <button
+                  v-if="showTrash"
+                  type="button"
+                  class="btn btn-sm btn-outline-secondary me-1"
+                  :disabled="restoring === doc.uuid"
+                  @click.stop="restoreDocument(doc)"
+                >
+                  <i class="bi bi-arrow-counterclockwise"></i>
+                  <span class="d-none d-lg-inline ms-1">Restaurer</span>
+                </button>
                 <RouterLink
                   class="btn btn-sm btn-outline-primary"
-                  :to="{ name: 'document-detail', params: { slug: typeSlug(doc.document_type), id: doc.id } }"
+                  :to="{ name: 'document', params: { uuid: doc.uuid } }"
                   @click.stop
                 >
                   <i class="bi bi-arrow-right-circle"></i>
@@ -393,7 +464,7 @@ onBeforeUnmount(() => {
     </div>
 
     <p class="text-secondary small text-center mt-3 mb-0">
-      <i class="bi bi-arrow-repeat"></i> La liste se rafraîchit automatiquement pendant le traitement des documents.
+      <i class="bi bi-arrow-repeat"></i> La liste se met à jour automatiquement à chaque changement de statut.
     </p>
   </div>
 </template>

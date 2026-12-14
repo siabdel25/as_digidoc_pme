@@ -72,6 +72,8 @@ export default defineConfig(({ mode }) => {
           maximumFileSizeToCacheInBytes: 4 * 1024 * 1024,
           cleanupOutdatedCaches: true,
           navigationPreload: false,
+          // Web Push + Background Sync des uploads (public/sw-extras.js).
+          importScripts: ['sw-extras.js'],
           // Toute navigation (route Vue) hors ligne -> index.html : SPA complète.
           navigateFallback: 'index.html',
           // Ne JAMAIS servir index.html pour une requête API ou un fichier média.

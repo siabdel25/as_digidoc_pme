@@ -7,12 +7,13 @@
  * - bandeau PWA "prêt hors ligne" et "mise à jour disponible" ;
  * - toast global pour les erreurs réseau / uploads différés.
  */
-import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { logout, session, userInitials } from '@/services/auth'
 import { authApi } from '@/services/api'
 import { currentVersion, formatReleaseDate, loadVersion } from '@/services/version'
 import { pendingItems, startSyncWatcher } from '@/services/uploadQueue'
+import { disablePush, enablePush, pushStatus, pushSupported } from '@/services/push'
 import AboutModal from '@/components/AboutModal.vue'
 
 const route = useRoute()
@@ -51,6 +52,7 @@ function onSwEvent(event) {
 }
 
 function onUploadFailed(event) {
+  refreshPendingCount()
   showToast(`« ${event.detail.filename} » n'a pas pu être envoyé : ${event.detail.message}`, 'danger')
 }
 
@@ -70,14 +72,71 @@ function onLogout(event) {
   router.replace({ name: 'login', query })
 }
 
-function signOut() {
+async function signOut() {
+  const pending = pendingCount.value
+  if (
+    pending &&
+    !window.confirm(
+      `${pending} document(s) en attente d'envoi resteront sur cet appareil et partiront ` +
+        'à votre prochaine connexion. Se déconnecter quand même ?'
+    )
+  ) {
+    return
+  }
+  // Révocation côté serveur tant que le token est encore valide.
+  if (push.value.subscribed) await disablePush().catch(() => {})
   logout()
+}
+
+// ---------------------------------------------------------------------------
+// Notifications push (document prêt à vérifier / rejeté)
+// ---------------------------------------------------------------------------
+const push = ref({ supported: pushSupported(), serverEnabled: false, subscribed: false })
+const pushBusy = ref(false)
+
+async function refreshPushStatus() {
+  if (!push.value.supported || !session.authenticated) return
+  try {
+    push.value = await pushStatus()
+  } catch {
+    /* API indisponible : le menu n'affiche simplement pas l'option. */
+  }
+}
+
+// Changement de compte (connexion) : file d'attente et notifications propres à l'utilisateur.
+watch(
+  () => session.user?.username,
+  (username) => {
+    refreshPendingCount()
+    if (username) refreshPushStatus()
+  }
+)
+
+async function togglePush() {
+  pushBusy.value = true
+  try {
+    if (push.value.subscribed) {
+      await disablePush()
+      showToast('Notifications désactivées sur cet appareil.', 'secondary')
+    } else {
+      await enablePush()
+      showToast('Notifications activées sur cet appareil.', 'success')
+    }
+  } catch (error) {
+    showToast(error.userMessage || error.message || 'Notifications indisponibles.', 'danger')
+  } finally {
+    pushBusy.value = false
+    refreshPushStatus()
+  }
 }
 
 onMounted(() => {
   window.addEventListener('digidoc:logout', onLogout)
   // Profil (nom, organisation) à jour au démarrage si une session existe.
-  if (session.authenticated) authApi.me().catch(() => {})
+  if (session.authenticated) {
+    authApi.me().then(refreshPendingCount).catch(() => {})
+    refreshPushStatus()
+  }
   loadVersion().then((info) => (version.value = info))
   window.addEventListener('online', updateOnline)
   window.addEventListener('offline', updateOnline)
@@ -175,6 +234,12 @@ function applyUpdate() {
               <div class="text-body-secondary">{{ session.user?.organization?.name }}</div>
             </li>
             <li><hr class="dropdown-divider" /></li>
+            <li v-if="push.supported && push.serverEnabled">
+              <button type="button" class="dropdown-item" :disabled="pushBusy" @click="togglePush">
+                <i class="bi" :class="push.subscribed ? 'bi-bell-slash' : 'bi-bell'"></i>
+                {{ push.subscribed ? 'Désactiver les notifications' : 'Activer les notifications' }}
+              </button>
+            </li>
             <li>
               <button type="button" class="dropdown-item" @click="signOut">
                 <i class="bi bi-box-arrow-right"></i> Se déconnecter

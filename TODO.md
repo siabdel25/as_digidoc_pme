@@ -1,7 +1,8 @@
 # TODO — Digidoc PME (MVP livré, reste à faire)
 
-> État au 2026-12-14. Le MVP est **fonctionnel et vérifié** (86 tests pytest,
-> stack Docker 7 services `healthy`, parcours PWA → Celery → HITL testé).
+> État au 2026-12-14. Le MVP est **fonctionnel et vérifié** (106 tests pytest,
+> stack Docker `healthy`, parcours PWA → Celery → HITL testé). P0 et P1 livrés
+> (P1 : 8 services avec `celery-beat`).
 > Ce fichier liste ce qui a été **volontairement laissé hors périmètre** ou
 > simule, par ordre de priorité.
 
@@ -41,23 +42,44 @@ Légende : `[ ]` à faire · `[x]` fait · `[~]` partiel / squelette en place.
 
 ## 🟠 P1 — Robustesse produit
 
-- [ ] **HITL complet** : édition des champs extraits avant `verify`
-  (`PATCH /api/documents/<slug>/<id>/` + formulaire éditable dans `DocumentDetail.vue`).
-  Aujourd'hui on peut seulement valider ou rejeter.
-- [ ] **UUID global** sur `Document` : supprime l'ambiguïté d'`id` entre les trois
-  tables (d'où le couple `(type, id)` dans l'API et l'argument `document_type` de la tâche).
-- [ ] **Reprise d'un document `REJECTED`** : la tâche `reprocess_document` existe
-  mais n'est branchée ni à l'API ni à l'UI (rôle `Meta.TRANSITIONS` déjà en place,
-  voir `Document.transition_name()`).
-- [ ] **Notification réelle** : `signals.notify_transition()` ne fait qu'un log.
-  Brancher e-mail (submit/reject) et push PWA (Web Push) sur `POST_TRANSITION`.
-- [ ] **Upload PWA hors-ligne** : `IndexedDB` (`uploadQueue.js`) fonctionne, mais
-  la reprise dépend d'un onglet ouvert. Passer à **Background Sync** Workbox
-  (Chromium) ou file Flutter/Service Worker en production.
-- [ ] **Progression temps réel** : remplacer le polling 5 s (dashboard) / 3 s
-  (détail) par du SSE ou WebSocket.
-- [ ] **Suppression / corbeille** de documents et rétention RGPD (durée de
-  conservation, purge des médias).
+- [x] **HITL complet** : `PATCH /api/documents/<uuid>/` (statut SUBMITTED uniquement,
+  champs limités à `EDITABLE_FIELDS`, lignes remplaçables) + formulaire « Corriger »
+  dans `DocumentDetail.vue`. Audit `edit` ; la sortie brute de l'IA reste intacte,
+  les corrections sont tracées dans `raw_json_data._corrections` (base de calibration).
+- [x] **UUID global** sur `Document` (migrations 0007–0009, vérifiées sur une copie
+  PostgreSQL) : routes API et PWA `/documents/<uuid>`. Les routes `(type, id)` restent
+  acceptées (anciens liens réécrits vers l'uuid). Reste interne : la tâche Celery
+  `process_document(doc_id, document_type)` garde le couple (type, id).
+- [x] **Reprise d'un document `REJECTED`** : transition FSM `reprocess`
+  (REJECTED -> PENDING, auditée) + action API `{"action": "reprocess"}` + bouton
+  « Relancer l'analyse ». La tâche `reprocess_document` passe par la même transition.
+- [~] **Notification réelle** : `submit` / `reject` -> e-mail (Django `MAILERS`) +
+  Web Push (pywebpush, VAPID : `manage.py vapid_keys`), via la tâche
+  `send_document_notification` enfilée après commit. Destinataires : auteur de
+  l'upload, sinon membres de l'organisation ; l'auteur de l'action n'est pas notifié.
+  Activation dans le menu utilisateur de la PWA. Reste :
+  - [ ] configurer SMTP + clés VAPID sur l'environnement cible ;
+  - [ ] tester le push sur un vrai navigateur en HTTPS (non testé ici : seul l'envoi
+    est couvert par des tests, avec pywebpush simulé) ;
+  - [ ] webhook ERP sur `verify` (Pennylane, Sage…).
+- [x] **Upload PWA hors-ligne** : Background Sync (`public/sw-extras.js`, tag
+  `digidoc-upload`) rejoue la file onglet fermé (Chromium) ; repli page (« online » +
+  30 s) partout ailleurs ; verrou Web Locks partagé page/SW. Chaque fichier en file est
+  rattaché à son **propriétaire** : plus d'envoi sous le compte d'un autre utilisateur
+  du même appareil. Non testé dans un vrai navigateur (pas de tests frontend, cf. P2).
+- [x] **Progression temps réel** : SSE `GET /api/events/` (Redis pub/sub, publication
+  après commit), client `fetch` + flux (JWT en en-tête). Dashboard et détail se
+  mettent à jour sur événement ; polling conservé en secours si le flux est coupé.
+  Gunicorn : `gunicorn.conf.py` (16 threads/worker, connexions SSE de 25 s).
+- [x] **Corbeille & rétention RGPD** : `DELETE` -> corbeille (restaurable),
+  `POST …/restore/`, vue « Corbeille » ; purge définitive (fichier, lignes, audit) après
+  `TRASH_RETENTION_DAYS` (30 j) et, si `DOCUMENT_RETENTION_DAYS` > 0, des documents
+  terminés plus anciens. Tâche nocturne via le nouveau service `celery-beat`, ou
+  `manage.py purge_documents [--dry-run]`.
+- [ ] **Médias non protégés** (découvert en P1) : Nginx sert `/media/` sans
+  authentification. Les noms de fichiers contiennent un UUID aléatoire (non devinables),
+  mais un lien copié reste lisible par n'importe qui, y compris pour un document à la
+  corbeille. À traiter : `X-Accel-Redirect` après contrôle d'accès Django, ou URLs signées.
 
 ## 🟡 P2 — Qualité, sécurité, exploitation
 
@@ -69,7 +91,8 @@ Légende : `[ ]` à faire · `[x]` fait · `[~]` partiel / squelette en place.
 - [ ] **Observabilité** : Flower (déjà présent, profil `monitoring`), Prometheus +
   Grafana sur `celery_queue_length` et `documents_service.latency`, Sentry DSN.
 - [ ] **Tests frontend** : Vitest + Playwright (upload, offline, transitions).
-  Aujourd'hui seul le backend a des tests (86 : API, auth/tenancy, FSM, tâches, IA réelle simulée, démo).
+  Aujourd'hui seul le backend a des tests (106 : API, auth/tenancy, FSM, tâches, IA réelle simulée, démo, P1).
+  Priorité : Background Sync, Web Push et flux SSE côté navigateur ne sont pas testés.
 - [ ] **Tests d'intégration Celery réels** : une CI `docker compose up` +
   upload + attente `SUBMITTED`.
 - [ ] **PostgreSQL** : index GIN déjà en place (`raw_json_data`, migration 0001).

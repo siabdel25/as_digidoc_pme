@@ -143,14 +143,29 @@ export const documentsApi = {
     return api.get('/documents/', { params })
   },
 
-  /** GET /api/documents/<slug>/<id>/ */
-  detail(slug, id) {
-    return api.get(`/documents/${slug}/${id}/`)
+  /** GET /api/documents/<uuid>/ (ou /<slug>/<id>/ pour un ancien lien) */
+  detail(ref) {
+    return api.get(documentPath(ref))
   },
 
-  /** POST /api/documents/<slug>/<id>/transition/ — { action: "verify" | "reject" } */
-  transition(slug, id, action, reason = '') {
-    return api.post(`/documents/${slug}/${id}/transition/`, { action, reason })
+  /** POST …/transition/ — { action: "verify" | "reject" | "reprocess", reason } */
+  transition(ref, action, reason = '') {
+    return api.post(`${documentPath(ref)}transition/`, { action, reason })
+  },
+
+  /** PATCH — corrections HITL : { fields: {...}, lines: [...] (optionnel) } */
+  update(ref, payload) {
+    return api.patch(documentPath(ref), payload)
+  },
+
+  /** DELETE — mise à la corbeille (restaurable pendant TRASH_RETENTION_DAYS) */
+  trash(ref) {
+    return api.delete(documentPath(ref))
+  },
+
+  /** POST …/restore/ — sortie de corbeille */
+  restore(ref) {
+    return api.post(`${documentPath(ref)}restore/`)
   },
 
   /** GET /api/documents/stats/ — cartes du dashboard */
@@ -162,6 +177,27 @@ export const documentsApi = {
   choices() {
     return api.get('/documents/choices/')
   }
+}
+
+export const pushApi = {
+  /** GET /api/push/config/ — { enabled, public_key } */
+  config() {
+    return api.get('/push/config/')
+  },
+  subscribe(subscription) {
+    return api.post('/push/subscriptions/', subscription)
+  },
+  unsubscribe(endpoint) {
+    return api.delete('/push/subscriptions/', { data: { endpoint } })
+  }
+}
+
+/**
+ * Chemin API d'un document : `{ uuid }` (identifiant global, préféré) ou
+ * `{ slug, id }` (anciens liens /documents/<type>/<id>).
+ */
+export function documentPath(ref) {
+  return ref.uuid ? `/documents/${ref.uuid}/` : `/documents/${ref.slug}/${ref.id}/`
 }
 
 /**

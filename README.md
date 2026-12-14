@@ -51,7 +51,7 @@ docker compose up -d --build
 Vérification de l'installation :
 
 ```bash
-docker compose ps                     # 7 services "healthy"
+docker compose ps                     # 8 services (dont celery-beat)
 curl http://localhost/api/version/      # public ; le reste de l'API exige un JWT
 ```
 
@@ -73,8 +73,11 @@ docker compose logs -f celery-worker-high
 # 3) File Watcher : déposer un fichier dans le volume surveillé
 docker compose cp facture.jpg watcher:/data/inbox/
 
-# 4) Validation humaine (verrouillée par la FSM : 2e appel -> 409)
-curl -X POST http://localhost/api/documents/invoice/1/transition/ \
+# 4) Correction puis validation humaine (verrouillée par la FSM : 2e appel -> 409)
+#    <uuid> : champ "uuid" de la réponse d'upload ou de la liste
+curl -X PATCH http://localhost/api/documents/<uuid>/ -H "Authorization: Bearer $TOKEN" \
+  -H "Content-Type: application/json" -d '{"fields":{"total_amount":"120.00"}}'
+curl -X POST http://localhost/api/documents/<uuid>/transition/ -H "Authorization: Bearer $TOKEN" \
   -H "Content-Type: application/json" -d '{"action":"verify"}'
 ```
 
@@ -120,26 +123,32 @@ digiDocPME/
 │   │   ├── ai_pipeline.py      point d'entrée : modes "mock" (démo) et "real"
 │   │   ├── ai_real.py          mode "real" : PyMuPDF -> PaddleOCR -> Qwen2.5-VL (vLLM)
 │   │   ├── tenancy.py          isolation multi-tenant (organisation de l'utilisateur)
-│   │   ├── services.py         routage source -> file Celery, création de document
+│   │   ├── services.py         routage Celery, création, corrections, corbeille, purge RGPD
+│   │   ├── events.py           temps réel : Redis pub/sub -> SSE (/api/events/)
+│   │   ├── notifications.py    e-mail + Web Push sur submit / reject
 │   │   ├── serializers.py      validation d'upload (MIME/magic bytes/taille)
-│   │   ├── views.py            upload, liste paginée filtrée, détail, transitions
-│   │   ├── signals.py          side-effects FSM : journal d'audit + notification
+│   │   ├── views.py            upload, liste, détail, corrections, transitions, corbeille, SSE, push
+│   │   ├── signals.py          side-effects FSM : audit, événement temps réel, notification
 │   │   ├── admin.py            inspection JSONB, lignes, historique
 │   │   ├── management/commands/watch_inbox.py   File Watcher (dédoublonné SHA-256)
+│   │   ├── management/commands/purge_documents.py, vapid_keys.py
 │   │   ├── migrations/         0001 (schéma + index GIN JSONB), 0002 (watcher)
 │   │   └── tests/              test_fsm.py, test_tasks.py, test_api.py
+│   ├── gunicorn.conf.py        workers gthread (threads dimensionnés pour les flux SSE)
 │   ├── Dockerfile              multi-stage, utilisateur non-root
 │   └── entrypoint.sh           attente DB/Redis, migrate, superuser, exec CMD
 ├── frontend/                   Vue 3 + PWA
 │   ├── src/views/              Dashboard.vue, Upload.vue, DocumentDetail.vue
-│   ├── src/services/           api.js (Axios + intercepteurs JWT), auth.js, uploadQueue.js
+│   ├── src/services/           api.js (Axios + JWT), auth.js, uploadQueue.js (file par utilisateur),
+│   │                           offlineStore.js (IndexedDB), events.js (SSE), push.js (Web Push)
 │   ├── src/registerServiceWorker.js
+│   ├── public/sw-extras.js     Service Worker : Web Push + Background Sync des uploads
 │   ├── public/manifest.webmanifest, public/icons/*
 │   ├── vite.config.js          VitePWA / Workbox : précache, NetworkFirst API
 │   ├── nginx/default.conf      SPA + proxy /api /media /static
 │   └── Dockerfile              node build -> nginx:alpine (non-root)
 ├── docker/postgres/init.sql    extensions pg_trgm / unaccent, réglages
-├── docker-compose.yml          db, redis, backend, 2 workers, watcher, frontend, flower
+├── docker-compose.yml          db, redis, backend, 2 workers, celery-beat, watcher, frontend, flower
 ├── Makefile · .env.example · docs/
 ```
 
@@ -147,14 +156,17 @@ digiDocPME/
 
 ```
 PENDING ──process()──▶ PROCESSING ──submit()──▶ SUBMITTED ──verify()──▶ VERIFIED
-                          └───────────────────────┴──reject()──────────▶ REJECTED
+   ▲                      └───────────────────────┴──reject()──────────▶ REJECTED
+   └─────────────────────────── reprocess() (opérateur) ──────────────────────┘
 ```
 
 * `status` est un `FSMField(protected=True)` : `doc.status = "VERIFIED"` lève
   `AttributeError` ; seule une transition peut faire avancer l'état.
 * Chaque transition déclenche le signal `post_transition` → `signals.py` écrit une
-  ligne dans **`DocumentStatusLog`** (ancien/nouvel état, acteur, date) et émet
-  une notification (log structuré, extensible e-mail/push/webhook).
+  ligne dans **`DocumentStatusLog`** (ancien/nouvel état, acteur, date), publie
+  un événement temps réel (SSE) et, pour `submit` / `reject`, enfile une
+  notification e-mail + Web Push — le tout **après le commit**.
+* Hors FSM mais audités : corrections (`edit`), corbeille (`trash` / `restore`).
 * Side-effects métier : une facture validée avec date d'émission mais sans
   échéance est complétée à J+30 ; un bon de livraison validé reçoit sa date de
   réception.
@@ -184,11 +196,19 @@ endroit qui applique la règle.)
 | `GET` | `/api/documents/` | Liste paginée : `status`(`A,B`), `type`, `source`, `date_from`, `date_to`, `search`, `ordering`, `page`, `page_size` |
 | `GET` | `/api/documents/stats/` | Compteurs par statut / type (cartes du dashboard) |
 | `GET` | `/api/documents/choices/` | Libellés statuts / types / sources |
-| `GET` | `/api/documents/<slug>/<id>/` | Détail : JSONB, lignes, champs métier, historique, transitions disponibles |
-| `POST` | `/api/documents/<slug>/<id>/transition/` | `{"action": "verify"\|"reject", "reason": "…"}` — `409` si transition interdite |
+| `GET` | `/api/documents/?trash=1` | Corbeille |
+| `GET` | `/api/documents/<uuid>/` | Détail : JSONB, lignes, champs métier, historique, transitions disponibles, `editable_fields` |
+| `PATCH` | `/api/documents/<uuid>/` | Corrections HITL `{"fields": {...}, "lines": [...]}` — statut `SUBMITTED` uniquement (sinon `409`) |
+| `DELETE` | `/api/documents/<uuid>/` | Mise à la corbeille (`409` si `PROCESSING`) |
+| `POST` | `/api/documents/<uuid>/restore/` | Sortie de corbeille |
+| `POST` | `/api/documents/<uuid>/transition/` | `{"action": "verify"\|"reject"\|"reprocess", "reason": "…"}` — `409` si transition interdite |
+| `GET` | `/api/events/` | Flux **Server-Sent Events** des changements de documents de l'organisation |
+| `GET` | `/api/push/config/` | Clé VAPID publique (`enabled`) |
+| `POST` / `DELETE` | `/api/push/subscriptions/` | Abonnement Web Push du navigateur |
 
-`slug` = `invoice` · `quote` · `delivery-note`. Le couple (type, id) est
-obligatoire : les séquences d'identifiants sont indépendantes par table.
+Toutes les routes document existent aussi sous `/api/documents/<slug>/<id>/…`
+(`slug` = `invoice` · `quote` · `delivery-note`) pour les anciens liens ; l'`uuid`
+est l'identifiant global à privilégier (les `id` sont propres à chaque table).
 
 ## 7. Frontend & PWA
 
@@ -242,18 +262,21 @@ sont expliquées à l'utilisateur, avec repli sur l'input fichier.
 * `DISALLOWED_HOSTS`, CORS restreint, CSRF Django, en-têtes Nginx (`X-Frame-Options`,
   `Referrer-Policy`, `Permissions-Policy: camera=(self)`).
 * PostgreSQL/Redis non exposés hors de `127.0.0.1` (Redis n'a pas de port publié).
+* Corbeille puis **purge RGPD** (fichier, lignes, audit) : `TRASH_RETENTION_DAYS`,
+  `DOCUMENT_RETENTION_DAYS`, tâche nocturne `celery-beat` ou `manage.py purge_documents`.
+* ⚠️ `/media/` est servi par Nginx **sans contrôle d'accès** (noms de fichiers non
+  devinables, mais un lien copié reste lisible) : voir TODO P1.
 
 ## 10. Évolutions recommandées (hors MVP)
 
 1. **Rôles** (opérateur / validateur) au sein d'une organisation — le JWT et
    l'isolation multi-tenant sont en place (P0 du TODO).
-2. **UUID global** sur Document (supprime l'ambiguïté `id` entre tables et simplifie les tâches).
-3. **HITL complet** : édition des champs extraits (`PATCH`) avant `verify`.
-4. **WebSocket / SSE** au lieu du polling pour la progression.
-5. **Observabilité** : Flower (inclus), Prometheus + Grafana sur `celery_queue_length`,
+2. **Contrôle d'accès aux médias** (`X-Accel-Redirect` ou URLs signées).
+3. **Webhook ERP** sur `verify` (Pennylane, Sage…).
+4. **Observabilité** : Flower (inclus), Prometheus + Grafana sur `celery_queue_length`,
    log JSON, Sentry.
-6. **Sécurité runtime compose** : `read_only: true` + `tmpfs`, limites CPU/mémoire.
-7. **Report d'accessibilité** : labels sur tous les champs de date, navigation clavier.
+5. **Sécurité runtime compose** : `read_only: true` + `tmpfs`, limites CPU/mémoire.
+6. **Report d'accessibilité** : labels sur tous les champs de date, navigation clavier.
 
 ## 11. Versionnement
 

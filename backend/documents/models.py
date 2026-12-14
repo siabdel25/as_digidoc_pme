@@ -13,10 +13,10 @@ Machine à états (django-fsm) — transitions STRICTES :
     └─────────┘             └─────┬──────┘            └─────┬─────┘            └──────────┘
           ▲                       │                       │
           │                       │  reject()             │  reject()
-          └───── retry Celery ────┘                       ▼
-                                                   ┌──────────┐
-                                                   │ REJECTED │
-                                                   └──────────┘
+          ├───── retry Celery ────┘                       ▼
+          │                                        ┌──────────┐
+          └──────────── reprocess() ─────────────  │ REJECTED │
+                        (relance par un opérateur) └──────────┘
 
 Chaque transition : vérifie l'état source (django-fsm), exécute un side-effect
 local, puis des signaux (signals.py) alimentent le journal d'audit et les
@@ -182,9 +182,47 @@ class Membership(models.Model):
         return f"{self.user} → {self.organization}"
 
 
+class PushSubscription(models.Model):
+    """
+    Abonnement Web Push d'un navigateur (un utilisateur peut en avoir plusieurs :
+    téléphone, poste de bureau…). Alimenté par `POST /api/push/subscriptions/`,
+    consommé par `documents.notifications`. Un endpoint expiré (HTTP 404/410
+    du service de push) est supprimé automatiquement.
+    """
+
+    user = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.CASCADE,
+        related_name="push_subscriptions",
+        verbose_name="Utilisateur",
+    )
+    endpoint = models.URLField(max_length=1000, unique=True)
+    p256dh = models.CharField(max_length=255)
+    auth = models.CharField(max_length=255)
+    user_agent = models.CharField(max_length=255, blank=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        verbose_name = "Abonnement push"
+        verbose_name_plural = "Abonnements push"
+
+    def __str__(self) -> str:
+        return f"{self.user} · {self.endpoint[:40]}…"
+
+
 # ===========================================================================
 # Document (modèle ABSTRAIT)
 # ===========================================================================
+class DocumentQuerySet(models.QuerySet):
+    """`alive()` = hors corbeille (comportement par défaut de l'API)."""
+
+    def alive(self):
+        return self.filter(deleted_at__isnull=True)
+
+    def trashed(self):
+        return self.filter(deleted_at__isnull=False)
+
+
 class Document(models.Model):
     """
     Coquille commune portée par chaque type de document.
@@ -193,6 +231,13 @@ class Document(models.Model):
     ont chacun leurs colonnes. Cela permet à la FSM, aux uploads et aux
     timestamps d'être écrits UNE seule fois.
     """
+
+    objects = DocumentQuerySet.as_manager()
+
+    # Identifiant GLOBAL : unique sur les trois tables (les `id` ne le sont
+    # pas). C'est la clé publique d'un document dans l'API et l'UI.
+    uuid = models.UUIDField(default=uuid.uuid4, unique=True, editable=False,
+                            verbose_name="Identifiant global")
 
     # FK générique inverse : `invoice.lines.all()` retourne ses DocumentLineItem.
     # (Ce manager sert aussi à `prefetch_related("lines")` dans la liste API.)
@@ -273,6 +318,18 @@ class Document(models.Model):
     processed_at = models.DateTimeField(null=True, blank=True)
     updated_at = models.DateTimeField(auto_now=True)
 
+    # --- Corbeille (suppression douce, purge définitive différée) ---------
+    deleted_at = models.DateTimeField(null=True, blank=True, db_index=True,
+                                      verbose_name="Mis à la corbeille le")
+    deleted_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        null=True,
+        blank=True,
+        on_delete=models.SET_NULL,
+        related_name="+",
+        verbose_name="Mis à la corbeille par",
+    )
+
     class Meta:
         abstract = True
         ordering = ["-uploaded_at"]
@@ -333,6 +390,21 @@ class Document(models.Model):
         """
         self.mark_rejected()
 
+    @transition(
+        field=status,
+        source=DocumentStatus.REJECTED.value,
+        target=DocumentStatus.PENDING.value,
+    )
+    def reprocess(self):
+        """REJECTED -> PENDING (relance du pipeline par un opérateur).
+
+        Side-effect : remise à zéro du compteur de tentatives et de l'erreur ;
+        l'appelant ré-enfile la tâche APRÈS le commit (`services.enqueue_document`).
+        Les données extraites précédemment seront écrasées par le nouveau passage.
+        """
+        self.error_message = ""
+        self.retry_count = 0
+
     # --- Hooks surchargeables ---------------------------------------------
     def mark_verified(self) -> None:
         """Appelé par `verify()` ; no-op par défaut."""
@@ -343,7 +415,19 @@ class Document(models.Model):
     #: Nom public d'action (API/UI) -> nom de la méthode de transition FSM.
     #: Les deux coïncident ici, mais ce dictionnaire permet de renommer une
     #: action métier (ex. "validate" -> "verify") sans casser des clients.
-    TRANSITIONS = {"verify": "verify", "reject": "reject"}
+    TRANSITIONS = {"verify": "verify", "reject": "reject", "reprocess": "reprocess"}
+
+    #: Champs métier modifiables par un opérateur avant validation (HITL).
+    EDITABLE_FIELDS: tuple[str, ...] = ()
+
+    @property
+    def is_deleted(self) -> bool:
+        return self.deleted_at is not None
+
+    @property
+    def is_editable(self) -> bool:
+        """Correction manuelle autorisée : uniquement en attente de vérification."""
+        return self.status == DocumentStatus.SUBMITTED.value and not self.is_deleted
 
     # --- Helpers exposés à l'API -------------------------------------------
     @property
@@ -394,8 +478,10 @@ class Document(models.Model):
         """Transitions légales tenable depuis l'état courant (consommé par l'UI)."""
         from django_fsm import can_proceed  # import local : évite un cycle models<->fsm
 
+        if self.is_deleted:
+            return []  # restaurer d'abord le document
         available = []
-        for name in ("verify", "reject"):
+        for name in self.TRANSITIONS:
             method = getattr(self, self.transition_name(name), None)
             if method is not None and can_proceed(method):
                 available.append(name)
@@ -426,6 +512,9 @@ class Invoice(Document):
     issue_date = models.DateField(null=True, blank=True, verbose_name="Date d'émission")
     due_date = models.DateField(null=True, blank=True, verbose_name="Date d'échéance")
 
+    EDITABLE_FIELDS = ("number", "supplier_name", "amount_ht", "tax_amount",
+                       "total_amount", "currency", "issue_date", "due_date")
+
     class Meta(Document.Meta):
         verbose_name = "Facture"
         verbose_name_plural = "Factures"
@@ -447,6 +536,8 @@ class Quote(Document):
     )
     currency = models.CharField(max_length=3, default="EUR", verbose_name="Devise")
     valid_until = models.DateField(null=True, blank=True, verbose_name="Valide jusqu'au")
+
+    EDITABLE_FIELDS = ("number", "client_name", "total_amount", "currency", "valid_until")
 
     class Meta(Document.Meta):
         verbose_name = "Devis"
@@ -471,6 +562,8 @@ class DeliveryNote(Document):
     )
     carrier = models.CharField(max_length=128, blank=True, verbose_name="Transporteur")
     delivered_at = models.DateTimeField(null=True, blank=True, verbose_name="Livré le")
+
+    EDITABLE_FIELDS = ("number", "tracking_number", "carrier", "delivered_at")
 
     class Meta(Document.Meta):
         verbose_name = "Bon de livraison"

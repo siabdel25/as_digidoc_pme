@@ -79,6 +79,28 @@ x-backend-common: &backend-common
     # pipeline (désactivable dans .env une fois passé au mode "real").
     DEMO_AI_ENABLED: ${DEMO_AI_ENABLED:-true}
     DEMO_AI_PROCESSING_DELAY: ${DEMO_AI_PROCESSING_DELAY:-45}
+    # Corbeille & rétention RGPD (purge nocturne par celery-beat)
+    TRASH_RETENTION_DAYS: ${TRASH_RETENTION_DAYS:-30}
+    DOCUMENT_RETENTION_DAYS: ${DOCUMENT_RETENTION_DAYS:-0}
+    # Temps réel (SSE via Redis pub/sub)
+    REALTIME_EVENTS_ENABLED: ${REALTIME_EVENTS_ENABLED:-true}
+    REALTIME_REDIS_URL: redis://redis:6379/2
+    EVENTS_STREAM_SECONDS: ${EVENTS_STREAM_SECONDS:-25}
+    GUNICORN_WORKERS: ${GUNICORN_WORKERS:-3}
+    GUNICORN_THREADS: ${GUNICORN_THREADS:-16}
+    # Notifications (submit / reject) : e-mail + Web Push
+    FRONTEND_URL: ${FRONTEND_URL:-http://localhost}
+    NOTIFY_EMAIL_ENABLED: ${NOTIFY_EMAIL_ENABLED:-true}
+    EMAIL_BACKEND: ${EMAIL_BACKEND:-}
+    EMAIL_HOST: ${EMAIL_HOST:-localhost}
+    EMAIL_PORT: ${EMAIL_PORT:-587}
+    EMAIL_HOST_USER: ${EMAIL_HOST_USER:-}
+    EMAIL_HOST_PASSWORD: ${EMAIL_HOST_PASSWORD:-}
+    EMAIL_USE_TLS: ${EMAIL_USE_TLS:-true}
+    DEFAULT_FROM_EMAIL: ${DEFAULT_FROM_EMAIL:-Digidoc PME <noreply@digidoc.local>}
+    VAPID_PUBLIC_KEY: ${VAPID_PUBLIC_KEY:-}
+    VAPID_PRIVATE_KEY: ${VAPID_PRIVATE_KEY:-}
+    VAPID_SUBJECT: ${VAPID_SUBJECT:-mailto:admin@digidoc.local}
     # Watcher
     WATCH_INBOX_DIR: /data/inbox
     WATCH_MIN_AGE_SECONDS: ${WATCH_MIN_AGE_SECONDS:-2}
@@ -239,6 +261,31 @@ services:
       start_period: 30s
       retries: 3
     stop_grace_period: 60s
+
+  # ---------------------------------------------------------------------------
+  # Planificateur — purge RGPD nocturne (corbeille expirée, rétention)
+  #   Les tâches sont exécutées par celery-worker-normal ; beat ne fait que
+  #   les enfiler à l'heure prévue (CELERY_BEAT_SCHEDULE dans settings.py).
+  # ---------------------------------------------------------------------------
+  celery-beat:
+    <<: *backend-common
+    environment:
+      <<: *backend-env
+      BACKEND_ROLE: worker
+    command:
+      - celery
+      - -A
+      - config
+      - beat
+      - --loglevel=INFO
+      - --schedule=/tmp/celerybeat-schedule
+    volumes: []
+    healthcheck:
+      test: ["CMD-SHELL", "kill -0 1 && grep -q beat /proc/1/cmdline || exit 1"]
+      interval: 60s
+      timeout: 5s
+      retries: 3
+    stop_grace_period: 15s
 
   # ---------------------------------------------------------------------------
   # File Watcher — dépôt automatique dans /data/inbox (volume partagé)

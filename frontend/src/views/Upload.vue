@@ -17,7 +17,7 @@
  */
 import { computed, nextTick, onBeforeUnmount, onMounted, ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
-import { documentsApi, typeSlug } from '@/services/api'
+import { documentsApi } from '@/services/api'
 import { enqueue } from '@/services/uploadQueue'
 
 const route = useRoute()
@@ -261,10 +261,7 @@ function resetForm() {
 }
 
 function openResult() {
-  router.push({
-    name: 'document-detail',
-    params: { slug: typeSlug(result.value.document.document_type), id: result.value.document.id }
-  })
+  router.push({ name: 'document', params: { uuid: result.value.document.uuid } })
 }
 
 // ---------------------------------------------------------------------------

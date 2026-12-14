@@ -17,6 +17,7 @@ from .models import (
     Invoice,
     Membership,
     Organization,
+    PushSubscription,
     Quote,
 )
 
@@ -90,11 +91,12 @@ class BaseDocumentAdmin(admin.ModelAdmin):
     """Mixin commun aux trois documents."""
 
     list_display = ("id", "number", "status_badge", "organization", "source", "uploaded_at",
-                    "confidence_score", "retry_count")
-    list_filter = ("organization", "status", "source", "extraction_status", "uploaded_at")
+                    "confidence_score", "retry_count", "deleted_at")
+    list_filter = ("organization", "status", "source", "extraction_status", "uploaded_at",
+                   ("deleted_at", admin.EmptyFieldListFilter))
     list_select_related = ("organization",)
-    search_fields = ("number",)
-    readonly_fields = ("status", "source", "raw_json_data", "extraction_status",
+    search_fields = ("number", "uuid")
+    readonly_fields = ("uuid", "deleted_at", "deleted_by", "status", "source", "raw_json_data", "extraction_status",
                        "confidence_score", "retry_count", "error_message",
                        "processed_at", "uploaded_at", "updated_at", "uploaded_by",
                        "organization")
@@ -140,3 +142,14 @@ class DocumentLineItemAdmin(admin.ModelAdmin):
                     "tax_rate", "total_amount", "content_type", "object_id")
     list_filter = ("content_type",)
     search_fields = ("description",)
+
+
+@admin.register(PushSubscription)
+class PushSubscriptionAdmin(admin.ModelAdmin):
+    list_display = ("user", "short_endpoint", "user_agent", "created_at")
+    search_fields = ("user__username", "endpoint")
+    readonly_fields = ("endpoint", "p256dh", "auth", "user_agent", "created_at")
+
+    @admin.display(description="Endpoint")
+    def short_endpoint(self, obj):
+        return obj.endpoint[:60] + ("…" if len(obj.endpoint) > 60 else "")

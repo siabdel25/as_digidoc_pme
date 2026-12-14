@@ -90,14 +90,19 @@ log_transition_handler = log_transition
 
 def notify_transition(instance, name, old_status, new_status):
     """
-    Notification générique (log structuré pour le MVP).
+    Side-effects externes d'une transition, tous différés APRÈS le commit :
 
-    Points d'extension en production :
-      - `submit` -> push PWA / e-mail « votre document est prêt à vérifier » ;
-      - `verify` -> webhook ERP (Pennylane, Sage, SAP) ;
-      - `reject` -> alerte Slack/Teams pour le support.
+      - événement temps réel (SSE) pour les dashboards ouverts (`events`) ;
+      - `submit` / `reject` -> e-mail + Web Push (`notifications`, via Celery).
+
+    Point d'extension restant : `verify` -> webhook ERP (Pennylane, Sage, SAP).
     """
-    logger.warning(
+    from .events import publish_document_event
+    from .notifications import schedule_transition_notification
+
+    logger.info(
         "NOTIFICATION | doc=%s#%s | transition=%s | %s -> %s",
         instance._meta.model_name, instance.pk, name, old_status or "∅", new_status,
     )
+    publish_document_event(instance, "transition")
+    schedule_transition_notification(instance, name)
